@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from smartrag.errors import EmbedderUnavailable, SmartRAGError, Unauthorized
+from smartrag.errors import EmbedderUnavailable, SmartRAGError
 
 log = logging.getLogger("smartrag.api")
 
@@ -33,9 +33,7 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(SmartRAGError)
     async def _smartrag_error(_: Request, exc: SmartRAGError) -> JSONResponse:
         headers = None
-        if isinstance(exc, Unauthorized):
-            headers = {"WWW-Authenticate": "Bearer"}
-        elif isinstance(exc, EmbedderUnavailable) and exc.retry_after:
+        if isinstance(exc, EmbedderUnavailable) and exc.retry_after:
             headers = {"Retry-After": str(exc.retry_after)}
         return error_response(exc.status, exc.code, exc.message, exc.details, headers)
 

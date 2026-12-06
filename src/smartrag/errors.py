@@ -27,16 +27,6 @@ class InvalidRequest(SmartRAGError):
     code = "invalid_request"
 
 
-class Unauthorized(SmartRAGError):
-    status = 401
-    code = "unauthorized"
-
-
-class Forbidden(SmartRAGError):
-    status = 403
-    code = "forbidden"
-
-
 class NotFound(SmartRAGError):
     status = 404
     code = "not_found"

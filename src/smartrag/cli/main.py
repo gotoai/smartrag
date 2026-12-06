@@ -38,45 +38,34 @@ def _is_loopback(host: str) -> bool:
 
 @app.command()
 def serve(
-    host: str = typer.Option(None, help="Bind address [default: $SMARTRAG_HOST or 127.0.0.1]"),
+    host: str = typer.Option(None, help="Loopback bind address: 127.0.0.1, ::1 or localhost "
+                                        "[default: $SMARTRAG_HOST or 127.0.0.1]"),
     port: int = typer.Option(None, help="Port [default: $SMARTRAG_PORT or 8710]"),
-    api_keys_file: Path = typer.Option(None, help="Hashed API key file "
-                                                  "[default: $SMARTRAG_API_KEYS_FILE]"),
     demo: TrueFalse = typer.Option(TrueFalse.false, "--demo", case_sensitive=False,
                                    help="true: serve the built-in in-memory demo corpus."),
-    auth: TrueFalse = typer.Option(TrueFalse.true, "--auth", case_sensitive=False,
-                                   help="false: accept requests without API keys (loopback "
-                                        "only, development)."),
     log_level: str = typer.Option("info"),
 ) -> None:
-    """Run the query-plane Web API."""
+    """Run the query-plane Web API on a loopback address, without authentication: a
+    gateway in front of it handles outside access."""
     import uvicorn
 
     from smartrag.api import create_app
     from smartrag.engine import demo_engine
     from smartrag.settings import Settings
 
-    overrides = {k: v for k, v in {"host": host, "port": port,
-                                   "api_keys_file": api_keys_file}.items() if v is not None}
-    if not auth:
-        overrides["auth_disabled"] = True
-    settings = Settings(**overrides)
-    if settings.auth_disabled and not _is_loopback(settings.host):
-        raise typer.BadParameter(f"--auth=false is only allowed on a loopback address, not "
-                                 f"{settings.host}", param_hint="--auth")
+    settings = Settings().model_copy(update={k: v for k, v in {"host": host, "port": port}.items()
+                                             if v is not None})
+    if not _is_loopback(settings.host):
+        raise typer.BadParameter(f"serve binds a loopback address only, not {settings.host}",
+                                 param_hint="--host")
     if not demo:
-        # TODO: build the PostgreSQL engine from settings once the index exists.
-        typer.echo("smartrag: no index backend is implemented yet; run with --demo=true",
+        typer.echo("smartrag: serving kbs is not implemented yet; run with --demo=true",
                    err=True)
         raise typer.Exit(2)
 
     logging.basicConfig(level=log_level.upper(),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    try:
-        web_app = create_app(demo_engine(), settings)
-    except ValueError as exc:
-        typer.echo(f"smartrag: {exc}", err=True)
-        raise typer.Exit(2) from exc
+    web_app = create_app(demo_engine(), settings)
     uvicorn.run(web_app, host=settings.host, port=settings.port, log_level=log_level)
 
 

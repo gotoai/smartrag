@@ -15,17 +15,14 @@ and `smartrag mcp` serves them to agents. Still to come: the kb-aware Web API,
 
 ```sh
 uv venv --python 3.12 && uv pip install -e '.[dev]'   # '.[tables]' adds DuckDB for tables
-.venv/bin/smartrag serve --demo=true --auth=false         # http://127.0.0.1:8710/docs
+.venv/bin/smartrag serve --demo=true                      # http://127.0.0.1:8710/docs
 curl -s 'http://127.0.0.1:8710/v1/search?q=有給休暇の繰り越し' | python3 -m json.tool
 .venv/bin/pytest
 ```
 
-`--auth=false` is refused unless the server binds a loopback address. Otherwise clients send
-`Authorization: Bearer <key>`, checked against the hashed key file `SMARTRAG_API_KEYS_FILE`:
-
-```json
-[{"key_id": "ui-search", "sha256": "<sha256 of the key>", "role": "reader", "delegate": true}]
-```
+`serve` binds a loopback address only (`127.0.0.1`, `::1` or `localhost`) and does not
+authenticate callers. Access from other machines goes through a gateway in front of it, which
+handles TLS and API keys.
 
 ## Knowledge bases
 
@@ -59,8 +56,7 @@ Quote any value that contains spaces or `*` (`'**/*.pdf'`), so the shell passes 
 ```
 smartrag run [--home DIR] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
 smartrag mcp [--home DIR] [--allow-kb ID]…
-smartrag serve [--host HOST] [--port PORT] [--api-keys-file FILE] [--demo=true|false]
-               [--auth=true|false] [--log-level LEVEL]
+smartrag serve [--host HOST] [--port PORT] [--demo=true|false] [--log-level LEVEL]
 smartrag version
 ```
 
@@ -808,13 +804,13 @@ embedding:
 | `GET /v1/chunks/{chunk_id}` | Read with `scope=chunk\|neighbors\|section\|document`, paged by `max_chars` |
 | `GET /v1/documents/{doc_id}` | Metadata and outline; text in pages with `include=text` |
 | `POST /v1/feedback` | `click` / `relevant` / `irrelevant` for a `query_id` |
-| `GET /healthz`, `/readyz`, `/version` | Ops (no auth) |
+| `GET /healthz`, `/readyz`, `/version` | Ops |
 
 - Errors always look like `{"error": {"code", "message", "details"}}`.
 - A chunk from an older document version returns `410 chunk_superseded`, with the current version.
-- `X-SmartRAG-On-Behalf-Of: <user>` names the end user (keys with `delegate` only).
+- `X-SmartRAG-On-Behalf-Of: <user>` names the end user a gateway or UI acts for; it is logged.
 
-Admin operations (sources, sync, jobs, index, query logs, API keys, eval) are **not** part of
+Admin operations (sources, sync, jobs, index, query logs, eval) are **not** part of
 the Web API by design: they run through the `smartrag` CLI on the operator host, and the
 query server holds no source credentials.
 
@@ -869,6 +865,6 @@ src/smartrag/
   tables/          table files read and imported into DuckDB at sync; read-only SQL
   agent/           the agent's view: usable kbs, results without paths, fast-failing embedders
   mcp/             MCP server over agent/ (`smartrag mcp`)
-  api/             FastAPI app: query routes, ops routes, auth, error shape
+  api/             FastAPI app: query routes, ops routes, error shape
   cli/             `smartrag run` (kb, source, table, provider), `smartrag serve`, `smartrag mcp`
 ```

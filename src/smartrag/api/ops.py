@@ -1,4 +1,4 @@
-"""Ops endpoints (13), unauthenticated so probes and load balancers can call them.
+"""Ops endpoints (13), for probes and load balancers.
 
     GET /healthz   liveness: the process answers
     GET /readyz    readiness: the index and the embedder can serve (503 otherwise)

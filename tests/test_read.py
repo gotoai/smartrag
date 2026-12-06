@@ -31,7 +31,7 @@ def test_read_scopes(client, carryover):
 
 async def test_read_pages_by_max_chars(engine, carryover):
     # Through the engine: the API's minimum max_chars (500) exceeds the demo document.
-    ctx = RequestContext(key_id="test")
+    ctx = RequestContext()
     cid = carryover["chunk_id"]
     pages, cursor = [], None
     while True:
@@ -87,7 +87,7 @@ def test_feedback(client, engine, carryover):
                                              "chunk_id": search["results"][0]["chunk_id"],
                                              "signal": "relevant"})
     assert resp.status_code == 202 and resp.json() == {"accepted": True}
-    assert engine.feedback[-1][0].key_id == "agent-1"
+    assert engine.feedback[-1][0].on_behalf_of is None
 
     resp = client.post("/v1/feedback", json={"query_id": "q_unknown", "signal": "click"})
     assert resp.status_code == 404

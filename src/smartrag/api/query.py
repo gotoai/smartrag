@@ -7,7 +7,7 @@
     GET  /v1/documents/{doc_id}    metadata, outline, text in pages
     POST /v1/feedback              click / relevant / irrelevant
 
-Admin operations (sources, sync, jobs, index, query logs, API keys) are not here by
+Admin operations (sources, sync, jobs, index, query logs) are not here by
 design: they run through the CLI on the operator host.
 
 Every search is logged with its `query_id` (the server-side query log),
@@ -24,7 +24,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 
-from smartrag.api.auth import request_context
+from smartrag.api.context import request_context
 from smartrag.engine.base import RequestContext, RetrievalEngine
 from smartrag.models import (
     DocumentResponse,
@@ -98,7 +98,6 @@ async def _search(body: SearchRequest, request: Request, ctx: RequestContext) ->
         result.citation.link = _document_link(request, result.doc_id, result.citation.page)
     log.info("search %s", json.dumps({
         "query_id": query_id,
-        "key_id": ctx.key_id,
         "on_behalf_of": ctx.on_behalf_of,
         "query": body.query,
         "filters": body.filters.model_dump(mode="json", exclude_none=True)

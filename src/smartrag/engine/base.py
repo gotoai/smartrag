@@ -4,9 +4,9 @@ The Web API depends only on this protocol. The v1 engine (PostgreSQL + pgvector 
 PGroonga, query embeddings from the provider's `/v1/embeddings`) and the in-memory demo engine
 both implement it, so the API never changes when the engine does.
 
-Every call receives a `RequestContext`: who is calling (the API key) and, optionally, on
-whose behalf (the end user). v1 engines only log `on_behalf_of`; document
-permissions will use it later without an interface change.
+Every call receives a `RequestContext`: optionally, on whose behalf (the end user) the
+caller acts. v1 engines only log `on_behalf_of`; document permissions will use it later
+without an interface change.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from smartrag.models import (
 
 @dataclass(frozen=True)
 class RequestContext:
-    key_id: str
     on_behalf_of: str | None = None
 
 

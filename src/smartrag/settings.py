@@ -7,8 +7,6 @@ which run on the operator host.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -17,9 +15,5 @@ class Settings(BaseSettings):
 
     host: str = "127.0.0.1"
     port: int = 8710
-    api_keys_file: Path | None = None
-    """JSON list of hashed API keys, written by `smartrag apikey create` (to come)."""
-    auth_disabled: bool = False
-    """Development only: `smartrag serve` refuses it unless bound to loopback."""
     public_base_url: str | None = None
     """Base for links in citations (e.g. https://rag.example.jp); default: the request's."""
