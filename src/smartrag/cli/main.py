@@ -6,20 +6,18 @@
     smartrag mcp ...              the MCP server over stdio, for agents (read-only)
     smartrag version
 
-`console` (interactive session) is to come. Admin commands run through `smartrag run` on
-the host that owns the kbs, never through the Web API or MCP.
+Admin commands run through `smartrag run` on the host that owns the kbs, never through the
+Web API or MCP.
 """
 
 from __future__ import annotations
 
 import ipaddress
-import logging
 from pathlib import Path
 
 import typer
 
 from smartrag.__about__ import __version__
-from smartrag.cli.output import TrueFalse
 from smartrag.cli.run import run_app
 
 app = typer.Typer(help="Smart RAG: a knowledge source any agent can use.",
@@ -41,16 +39,10 @@ def serve(
     host: str = typer.Option(None, help="Loopback bind address: 127.0.0.1, ::1 or localhost "
                                         "[default: $SMARTRAG_HOST or 127.0.0.1]"),
     port: int = typer.Option(None, help="Port [default: $SMARTRAG_PORT or 8710]"),
-    demo: TrueFalse = typer.Option(TrueFalse.false, "--demo", case_sensitive=False,
-                                   help="true: serve the built-in in-memory demo corpus."),
     log_level: str = typer.Option("info"),
 ) -> None:
     """Run the query-plane Web API on a loopback address, without authentication: a
-    gateway in front of it handles outside access."""
-    import uvicorn
-
-    from smartrag.api import create_app
-    from smartrag.engine import demo_engine
+    gateway in front of it handles outside access. Not available yet."""
     from smartrag.settings import Settings
 
     settings = Settings().model_copy(update={k: v for k, v in {"host": host, "port": port}.items()
@@ -58,15 +50,8 @@ def serve(
     if not _is_loopback(settings.host):
         raise typer.BadParameter(f"serve binds a loopback address only, not {settings.host}",
                                  param_hint="--host")
-    if not demo:
-        typer.echo("smartrag: serving kbs is not implemented yet; run with --demo=true",
-                   err=True)
-        raise typer.Exit(2)
-
-    logging.basicConfig(level=log_level.upper(),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    web_app = create_app(demo_engine(), settings)
-    uvicorn.run(web_app, host=settings.host, port=settings.port, log_level=log_level)
+    typer.echo("smartrag: serving kbs is not implemented yet", err=True)
+    raise typer.Exit(2)
 
 
 @app.command("mcp")

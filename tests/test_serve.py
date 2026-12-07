@@ -25,17 +25,26 @@ def test_on_behalf_of_reaches_the_engine(client, engine):
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com", "::"])
 def test_serve_refuses_a_non_loopback_host(host, monkeypatch):
     monkeypatch.delenv("SMARTRAG_HOST", raising=False)
-    result = runner.invoke(app, ["serve", "--demo=true", "--host", host])
+    result = runner.invoke(app, ["serve", "--host", host])
     assert result.exit_code == 2
     assert "loopback" in result.output
 
 
 def test_serve_refuses_a_non_loopback_host_from_the_environment(monkeypatch):
     monkeypatch.setenv("SMARTRAG_HOST", "0.0.0.0")
-    result = runner.invoke(app, ["serve", "--demo=true"])
+    result = runner.invoke(app, ["serve"])
     assert result.exit_code == 2
 
 
-@pytest.mark.parametrize("option", ["--auth=false", "--api-keys-file=keys.json"])
-def test_auth_options_are_gone(option):
-    assert runner.invoke(app, ["serve", "--demo=true", option]).exit_code == 2
+def test_serve_on_loopback_says_it_is_not_implemented(monkeypatch):
+    monkeypatch.delenv("SMARTRAG_HOST", raising=False)
+    result = runner.invoke(app, ["serve"])
+    assert result.exit_code == 2
+    assert "not implemented" in result.output
+
+
+@pytest.mark.parametrize("option", ["--auth=false", "--api-keys-file=keys.json", "--demo=true"])
+def test_removed_options_are_refused(option):
+    result = runner.invoke(app, ["serve", option])
+    assert result.exit_code == 2
+    assert "No such option" in result.output

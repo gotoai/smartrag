@@ -6,17 +6,15 @@ citations); the agent, or a person at the search box, writes the answer.
 Status: **skeleton** (0.0.x). Knowledge bases and their sources are managed with
 `smartrag run kb|source`, and `kb sync` builds the SQLite index (PDF, Office, HTML, Markdown
 and other markup, RTF, e-mail, JSON/YAML/XML, CSV/TSV/Excel, and any other text file; BM25 over character bigrams; vectors from a catalog of embedding
-providers). The query-plane Web API is complete as a contract and runs on an
-in-memory demo engine; it does not yet route by kb. `kb search` and `kb read` query the index,
-and `smartrag mcp` serves them to agents. Still to come: the kb-aware Web API,
-`smartrag console`, `doc list|show|remove`, and PostgreSQL.
+providers). `kb search` and `kb read` query the index, and `smartrag mcp` serves them to
+agents. The query-plane Web API exists as a contract (tested on an in-memory engine), but
+`smartrag serve` cannot serve kbs yet. Still to come: the kb-aware Web API with its web
+console, `doc list|show|remove`, and PostgreSQL.
 
 ## Run
 
 ```sh
 uv venv --python 3.12 && uv pip install -e '.[dev]'   # '.[tables]' adds DuckDB for tables
-.venv/bin/smartrag serve --demo=true                      # http://127.0.0.1:8710/docs
-curl -s 'http://127.0.0.1:8710/v1/search?q=有給休暇の繰り越し' | python3 -m json.tool
 .venv/bin/pytest
 ```
 
@@ -56,7 +54,7 @@ Quote any value that contains spaces or `*` (`'**/*.pdf'`), so the shell passes 
 ```
 smartrag run [--home DIR] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
 smartrag mcp [--home DIR] [--allow-kb ID]…
-smartrag serve [--host HOST] [--port PORT] [--demo=true|false] [--log-level LEVEL]
+smartrag serve [--host HOST] [--port PORT] [--log-level LEVEL]      # not available yet
 smartrag version
 ```
 
@@ -855,7 +853,7 @@ src/smartrag/
   models.py        request/response schemas (the contract)
   errors.py        errors with stable codes
   paging.py        opaque cursors bound to their request
-  engine/          RetrievalEngine protocol; in-memory engine + demo corpus
+  engine/          RetrievalEngine protocol; in-memory engine + sample corpus for tests
   kb/              knowledge bases: home, config.yaml schema, lock, sources (core library)
   extract/         source files to text; tabular.py: CSV/TSV/Excel to TSV table blocks
   chunking.py      units to chunks; index/: SQLite store and bigram lexify
