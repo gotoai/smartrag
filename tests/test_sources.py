@@ -212,3 +212,34 @@ def test_test_a_single_file_and_the_sink(home, docs):
     assert report.root_kind == "file" and report.files_matched == 1
     sink = src.test_source(home, "legal", "sink")
     assert sink.ok and sink.files_matched == 0
+
+
+def test_update_source_and_document_counts(tmp_path):
+    from smartrag.kb import Home, add_source, list_sources, update_source
+    from smartrag.kb.sync import sync_kb
+    from tests.test_search_read import CharEmbedder
+
+    home = Home(tmp_path / "home")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("# A\n\ntext\n", encoding="utf-8")
+    home.new("legal")
+    add_source(home, "legal", "docs", str(docs))
+    assert [s.documents for s in list_sources(home, "legal").sources] == [None, None]
+    path = home.kb_dir("legal") / "config.yaml"
+    path.write_text("# mine\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    result = update_source(home, "legal", "docs", exclude=["**/*.pdf"], recursive=False)
+    assert result.changed == ["exclude", "recursive"]
+    source = home.load("legal").sources[0]
+    assert (source.exclude, source.recursive, source.include) == (["**/*.pdf"], False, [])
+    assert path.read_text(encoding="utf-8").startswith("# mine\n")
+    assert update_source(home, "legal", "docs", exclude=["**/*.pdf"]).changed == []
+    with pytest.raises(InvalidRequest):
+        update_source(home, "legal", "docs", include=["/abs"])
+    with pytest.raises(InvalidRequest):
+        update_source(home, "legal", "sink", include=["**/*.md"])
+    with pytest.raises(NotFound):
+        update_source(home, "legal", "nosuch", include=["**/*.md"])
+    sync_kb(home, "legal", embedder=CharEmbedder())
+    assert {s.id: s.documents for s in list_sources(home, "legal").sources} == \
+        {"docs": 1, "sink": 0}

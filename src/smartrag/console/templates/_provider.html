@@ -1,0 +1,76 @@
+{% macro provider_fields(form_id, choice, providers, labels, locked=False) %}
+<div class="field">
+  <label for="provider">Provider</label>
+  <select id="provider" name="provider" form="{{ form_id }}"{% if locked %} disabled{% endif %}>
+    {% for p in providers %}
+    <option value="{{ p.provider_id }}"{% if p.provider_id == choice.provider %} selected{% endif %}>{{ labels.get(p.provider_id, p.title) }}</option>
+    {% endfor %}
+  </select>
+</div>
+{% for p in providers %}
+<div class="pblock pblock-{{ p.provider_id }}">
+  {% if p.provider_id == "custom" %}
+  <div class="field">
+    <label for="custom_base_url">Base URL</label>
+    <input id="custom_base_url" name="custom_base_url" form="{{ form_id }}" value="{{ choice.custom_base_url }}" placeholder="https://…/v1"{% if locked %} readonly{% endif %}>
+    <p class="hint">空欄なら <code>${SMARTRAG_EMBED_BASE_URL}</code> を使います。<code>${変数名}</code> の形でも書けます。</p>
+  </div>
+  <div class="field">
+    <label for="custom_model">Model Name</label>
+    <input id="custom_model" name="custom_model" form="{{ form_id }}" value="{{ choice.custom_model }}"{% if locked %} readonly{% endif %}>
+  </div>
+  <div class="field">
+    <label for="custom_api_key">API Key</label>
+    <input id="custom_api_key" name="custom_api_key" form="{{ form_id }}" value="{{ choice.custom_api_key }}" placeholder="${SMARTRAG_EMBED_API_KEY}" autocomplete="off"{% if locked %} readonly{% endif %}>
+    <p class="hint">キーそのものではなく、キーを入れた環境変数を <code>${変数名}</code> の形で書きます。</p>
+  </div>
+  <div class="field">
+    <label for="custom_dimensions">Dimensions</label>
+    <input id="custom_dimensions" name="custom_dimensions" form="{{ form_id }}" type="number" min="1" value="{{ choice.custom_dimensions }}"{% if locked %} readonly{% endif %}>
+    <p class="hint">モデルが返すベクトルの次元数。</p>
+  </div>
+  <div class="field">
+    <label for="custom_max_input_tokens">Max Input Tokens</label>
+    <input id="custom_max_input_tokens" name="custom_max_input_tokens" form="{{ form_id }}" type="number" min="1" value="{{ choice.custom_max_input_tokens }}"{% if locked %} readonly{% endif %}>
+    <p class="hint">モデルが一度に受け付けるトークン数の上限。</p>
+  </div>
+  {% else %}
+  <div class="field">
+    <label for="url-{{ p.provider_id }}">Base URL</label>
+    <input id="url-{{ p.provider_id }}" value="{{ choice.urls.get(p.provider_id) or p.base_url or '' }}" readonly>
+  </div>
+  <div class="field">
+    <label for="model-{{ p.provider_id }}">Model Name</label>
+    <select id="model-{{ p.provider_id }}" name="model_{{ p.provider_id }}" form="{{ form_id }}"{% if locked %} disabled{% endif %}>
+      {% for m in p.models %}
+      <option value="{{ m.model_profile_id }}"{% if m.model_profile_id == choice.models.get(p.provider_id) %} selected{% endif %}>{{ m.model_profile_id }}（{{ m.dimensions }}次元）</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label for="key-{{ p.provider_id }}">API Key</label>
+    <input id="key-{{ p.provider_id }}" value="{{ choice.api_keys.get(p.provider_id) or ('${' ~ p.api_key_env ~ '}' if p.api_key_env else '') }}" readonly>
+    <p class="hint">この環境変数にキーを設定して <code>serve</code> を起動します。</p>
+  </div>
+  {% endif %}
+</div>
+{% endfor %}
+{% endmacro %}
+
+{% macro chunk_fields(form_id, choice, low, high, locked=False) %}
+<div class="field">
+  <label for="chunk_target">目標トークン数</label>
+  <input id="chunk_target" name="chunk_target" form="{{ form_id }}" type="number" min="{{ low }}" max="{{ high }}" value="{{ choice.chunk_target }}"{% if locked %} readonly{% endif %}>
+  <p class="hint">1つのチャンクで目指す長さ（{{ low }}〜{{ high }}、既定 500）。</p>
+</div>
+<div class="field">
+  <label for="chunk_max">最大トークン数</label>
+  <input id="chunk_max" name="chunk_max" form="{{ form_id }}" type="number" min="{{ low }}" max="{{ high }}" value="{{ choice.chunk_max }}"{% if locked %} readonly{% endif %}>
+  <p class="hint">目標トークン数より小さくできません（{{ low }}〜{{ high }}、既定 768）。見出しパス（最大でその半分）を足した長さが、モデルの入力上限以内である必要があります。</p>
+</div>
+<div class="field">
+  <label for="chunk_min">最小トークン数</label>
+  <input id="chunk_min" name="chunk_min" form="{{ form_id }}" type="number" min="{{ low }}" max="{{ high }}" value="{{ choice.chunk_min }}"{% if locked %} readonly{% endif %}>
+  <p class="hint">目標トークン数より大きくできません（{{ low }}〜{{ high }}、既定 80）。</p>
+</div>
+{% endmacro %}

@@ -20,6 +20,7 @@ from smartrag.errors import InvalidRequest
 from smartrag.index import SqliteIndex
 from smartrag.kb import Home, add_source
 from smartrag.kb.embed_pool import EmbedPool
+from smartrag.kb.models import EndpointSettings
 from smartrag.kb.sync import sync_kb
 
 
@@ -101,7 +102,7 @@ def endpoint(monkeypatch):
 
 def _new_kb(home: Home, kb: str, docs, parallelism: int) -> None:
     """A kb sending one chunk per request, so each document makes several requests."""
-    home.new(kb)
+    home.new(kb, endpoint=EndpointSettings(base_url="${GOTOAI_EMBED_BASE_URL}"))
     path = home.kb_dir(kb) / "config.yaml"
     text = path.read_text(encoding="utf-8")
     text = text.replace("batch_size: 32", "batch_size: 1")
@@ -196,7 +197,7 @@ def test_the_command_line_overrides_the_config(tmp_path, endpoint, docs):
 def test_a_parallelism_below_one_is_refused(tmp_path, endpoint, docs):
     home = Home(tmp_path / "home")
     _new_kb(home, "legal", docs, 2)
-    with pytest.raises(InvalidRequest, match="at least 1"):
+    with pytest.raises(InvalidRequest, match="from 1 to 4"):
         sync_kb(home, "legal", embedding_parallelism=0)
     path = home.kb_dir("legal") / "config.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace("parallelism: 2", "parallelism: 0"),

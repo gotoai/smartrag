@@ -1,8 +1,9 @@
 # Smart RAG's embedding provider catalog.
 #
 # A kb's config names a provider and one of its models; everything else comes from here.
-# Fixed per provider: the URL (except gotoai and custom), the authentication, the dialect
-# and the request limits. Prices are USD per 1M input tokens.
+# Fixed per provider: the URL (gotoai's is a default a kb may override for its own OumiGo
+# deployment; custom's is the kb's own), the authentication, the dialect and the request
+# limits. Prices are USD per 1M input tokens.
 #
 # Providers: gotoai, voyage_ai, openai, google_gemini, cohere, mistral, custom. 
 # Values marked VERIFY are settled by live API calls before the entry is final.
@@ -10,7 +11,8 @@
 
 gotoai:
   title: GotoAI
-  base_url_env: GOTOAI_EMBED_BASE_URL
+  base_url: https://embed.api.gotoai.com/v1
+  url_override: true
   api_key_env: GOTOAI_EMBED_API_KEY
   dialect:
     wire: openai
@@ -19,7 +21,7 @@ gotoai:
     marking: {kind: field, field: input_type, query: query, document: document}
   # The endpoint (OumiGo) sets no per-request cap; this is Smart RAG's own batch_size bound.
   max_inputs: 2048
-  data_terms: Text goes only to the GotoAI endpoint you configure, GotoAI's or your own OumiGo deployment.
+  data_terms: Text goes only to GotoAI's endpoint, or to your own OumiGo deployment when the kb sets its base_url.
   # GotoAI serves byte-identical mirrors of the vendors' repos; the vector space keeps the
   # vendor's id, so the vectors are the same as the vendor model's.
   models:
@@ -139,7 +141,7 @@ google_gemini:
 cohere:
   title: Cohere
   base_url: https://api.cohere.com/v2
-  api_key_env: CO_API_KEY  # the variable Cohere's own SDK reads
+  api_key_env: COHERE_API_KEY
   key_required: true
   dialect:
     wire: cohere_v2  # the native API: its OpenAI-compatible one drops input_type

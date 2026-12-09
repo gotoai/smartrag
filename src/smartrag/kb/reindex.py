@@ -15,6 +15,10 @@
   holds only the new space's vectors. When the space is unchanged, the old index lends its
   vectors, so a rebuild does not pay to embed everything again. An index built by an older
   smartrag (an older schema) is rebuilt the same way.
+* `--rebuild --from-scratch`: the same, but unconditionally whole: a stopped rebuild is
+  discarded rather than continued, and the old index lends no vectors, so every chunk is
+  embedded again (the web console's 再作成). Search still uses the old index until the
+  new one is swapped in.
 
 The rebuilt index continues the old one's generation counter rather than starting at zero,
 so no cursor or cached vector matrix from the old index can be mistaken for the new one's.
@@ -59,9 +63,14 @@ def reindex_rebuild(home: Home, kb_id: str, *, dry_run: bool = False,
                     embedder: Embedder | None = None,
                     progress: Callable[[dict[str, Any]], None] | None = None,
                     embedding_parallelism: int | None = None,
-                    adapt_to_rate_limit: bool = True) -> SyncReport:
+                    adapt_to_rate_limit: bool = True,
+                    gate: Callable[[], None] | None = None,
+                    from_scratch: bool = False) -> SyncReport:
+    """Build a fresh index beside the live one and swap it in. `from_scratch` discards a
+    stopped rebuild and takes no vectors from the live index: everything is embedded."""
     config, targets, report = _prepare(home, kb_id, None, dry_run, "reindex-rebuild",
                                        embedding_parallelism, adapt_to_rate_limit)
+    report.from_scratch = from_scratch
     kb_dir = home.kb_dir(kb_id)
     live = kb_dir / INDEX_FILE
     started = time.monotonic()
@@ -73,7 +82,7 @@ def reindex_rebuild(home: Home, kb_id: str, *, dry_run: bool = False,
 
     with kb_lock(kb_dir, "kb reindex --rebuild"):
         fresh = kb_dir / REBUILD_FILE
-        resumed = _resumable(fresh, report.vector_space)
+        resumed = None if from_scratch else _resumable(fresh, report.vector_space)
         if resumed is None:
             _remove_database(fresh)  # none, or one that cannot be continued
         report.resumed_documents = resumed or 0
@@ -82,14 +91,14 @@ def reindex_rebuild(home: Home, kb_id: str, *, dry_run: bool = False,
         if live.is_file():
             donor = SqliteIndex.open(live, readonly=True, any_schema=True)
             first_generation = donor.generation() + 1
-            if donor.meta("vector_space") != report.vector_space:
+            if from_scratch or donor.meta("vector_space") != report.vector_space:
                 donor.close()
                 donor = None
         try:
             # Resuming, the documents already done are unchanged and skipped.
             sync_into(home, config, fresh, report, targets, None, force=resumed is None,
                       embedder=embedder, progress=progress, donor=donor,
-                      first_generation=first_generation)
+                      first_generation=first_generation, gate=gate)
         finally:  # whatever stopped it, the partial index is kept for the next run
             if donor is not None:
                 donor.close()

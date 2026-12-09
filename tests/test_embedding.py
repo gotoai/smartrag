@@ -106,7 +106,9 @@ def test_the_first_wave_is_in_the_catalog():
         "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@8k", "harrier-oss-v1-0.6b@32k"}
     listed = {p.provider_id: p for p in provider_list().providers}
     assert listed["openai"].api_key_env == "OPENAI_API_KEY"
-    assert listed["gotoai"].base_url is None and listed["gotoai"].base_url_env
+    assert listed["gotoai"].base_url == "https://embed.api.gotoai.com/v1"
+    assert listed["gotoai"].url_override and not listed["openai"].url_override
+    assert listed["cohere"].api_key_env == "COHERE_API_KEY"
 
 
 def test_profiles_of_one_model_share_a_vector_space():
@@ -143,7 +145,11 @@ def test_defaults_come_from_the_catalog():
     assert spec.api_key == "${OPENAI_API_KEY}"
     assert spec.space.key == "@openai/text-embedding-3-small|1536|none"
     gotoai = resolve(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k"))
-    assert gotoai.base_url == "${GOTOAI_EMBED_BASE_URL}"
+    assert gotoai.base_url == "https://embed.api.gotoai.com/v1"
+    own = resolve(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k",
+                                  base_url="${GOTOAI_EMBED_BASE_URL}"))
+    assert own.base_url == "${GOTOAI_EMBED_BASE_URL}"
+    assert own.space == gotoai.space
 
 
 @pytest.mark.parametrize(("fields", "message"), [
@@ -247,7 +253,8 @@ def test_a_long_server_message_is_kept_whole():
 
 def test_an_unset_base_url_variable_is_a_config_error():
     with pytest.raises(ConfigError, match="GOTOAI_EMBED_BASE_URL"):
-        open_embedder(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k"),
+        open_embedder(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k",
+                                      base_url="${GOTOAI_EMBED_BASE_URL}"),
                       environ={})
 
 
@@ -312,9 +319,9 @@ def test_cohere_marks_queries_and_documents_on_its_native_api(endpoint):
     state["dims"] = 512
     spec = resolve(EmbeddingConfig(provider_id="cohere", model_profile_id="embed-v5.0-fast",
                                    dimensions=512))
-    assert spec.base_url == "https://api.cohere.com/v2" and spec.api_key == "${CO_API_KEY}"
+    assert spec.base_url == "https://api.cohere.com/v2" and spec.api_key == "${COHERE_API_KEY}"
     embedder = HttpEmbedder(dataclasses.replace(spec, base_url=url),
-                            environ={"CO_API_KEY": "k"})
+                            environ={"COHERE_API_KEY": "k"})
     assert embedder.url.endswith("/v1/embed")
     vectors = embedder.embed(["相続", "税"], "query")
     assert [v[0] for v in vectors] == [2.0, 1.0] and len(vectors[0]) == 512

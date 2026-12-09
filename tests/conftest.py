@@ -7,6 +7,16 @@ from smartrag.api import create_app
 from smartrag.engine import demo_engine
 
 
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Tests never leave the machine: every HTTP request to a non-loopback host goes to a
+    proxy on a closed local port and fails. Spawned worker processes inherit this."""
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.setenv(name, "127.0.0.1,localhost,::1")
+
+
 @pytest.fixture
 def engine():
     return demo_engine()
@@ -27,6 +37,7 @@ def agent_home(tmp_path):
     import sqlite3
 
     from smartrag.kb import Home, add_source
+    from smartrag.kb.models import EndpointSettings
     from smartrag.kb.sync import sync_kb
     from tests.test_search_read import CharEmbedder
 
@@ -41,10 +52,12 @@ def agent_home(tmp_path):
         "# 電子申告\n\n電子申告の義務化は特定法人に適用される。\n", encoding="utf-8")
     (root / "hr" / "規程.txt").write_text(
         "第3章 休暇\n\n年休は10日。\n\n第4章 賃金\n\n賃金は毎月25日に支払う。\n", encoding="utf-8")
-    home.new("legal", description="税務と人事の資料:\n相続税、電子申告、休暇と賃金の規程。")
-    home.new("nodesc")
-    home.new("empty", description="Nothing synced yet.")
-    home.new("later", description="Synced only after the server starts.")
+    own = EndpointSettings(base_url="${GOTOAI_EMBED_BASE_URL}")
+    home.new("legal", description="税務と人事の資料:\n相続税、電子申告、休暇と賃金の規程。",
+             endpoint=own)
+    home.new("nodesc", endpoint=own)
+    home.new("empty", description="Nothing synced yet.", endpoint=own)
+    home.new("later", description="Synced only after the server starts.", endpoint=own)
     home.new("factory", description="A remote kb.", remote="https://rag.example.jp",
              token_env="FACTORY_TOKEN")
     for kb in ("legal", "nodesc", "later"):

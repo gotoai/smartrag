@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}エラー{% endblock %}
+{% block view %}
+<div class="view-head"><h1>エラー</h1></div>
+<p class="error"><code>{{ code }}</code>: {{ message }}</p>
+<p><a href="/kbs">知識ベース一覧に戻る</a></p>
+{% endblock %}
+{% block solo %}
+<p class="error"><code>{{ code }}</code>: {{ message }}</p>
+{% endblock %}

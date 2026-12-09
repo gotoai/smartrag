@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}知識ベース一覧{% endblock %}
+{% block view %}
+<div class="view-head">
+  <h1>知識ベース一覧</h1>
+  <a class="button" href="/new-kb" target="_blank" rel="noopener">知識ベースを新規作成</a>
+</div>
+{% if not listing.kbs %}
+<p class="empty">知識ベースはまだありません。</p>
+{% else %}
+<table>
+  <thead>
+    <tr><th>知識ベースID</th><th>タイトル</th><th>種類</th><th class="num">ソース数</th><th>状態</th></tr>
+  </thead>
+  <tbody>
+  {% for item in listing.kbs %}
+    <tr>
+      <td class="nowrap">{% if item.status != "config_error" %}<a href="/kbs/{{ item.kb }}"><code>{{ item.kb }}</code></a>{% else %}<code>{{ item.kb }}</code>{% endif %}</td>
+      <td class="title-cell">{{ item.title or "" }}</td>
+      <td class="nowrap">{{ kinds.get(item.kind, "") }}</td>
+      <td class="num nowrap">{{ item.sources if item.sources is not none else "" }}</td>
+      <td>
+        <span class="nowrap status status-{{ item.status }}">{{ statuses[item.status] }}</span>
+        {% if item.error %}<div class="detail">{{ item.error }}</div>{% endif %}
+        {% set holder = locks.get(item.kb) %}
+        {% if holder %}
+        <div class="detail">
+          {{ holder.command or "別のコマンド" }} が実行中{% if holder.pid or holder.host or holder.started_at %}（{% if holder.pid %}pid {{ holder.pid }}{% endif %}{% if holder.host %}、ホスト {{ holder.host }}{% endif %}{% if holder.started_at %}、開始 {{ holder.started_at.strftime("%Y-%m-%d %H:%M:%S %Z") }}{% endif %}）{% endif %}
+        </div>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -7,9 +7,11 @@ Status: **skeleton** (0.0.x). Knowledge bases and their sources are managed with
 `smartrag run kb|source`, and `kb sync` builds the SQLite index (PDF, Office, HTML, Markdown
 and other markup, RTF, e-mail, JSON/YAML/XML, CSV/TSV/Excel, and any other text file; BM25 over character bigrams; vectors from a catalog of embedding
 providers). `kb search` and `kb read` query the index, and `smartrag mcp` serves them to
-agents. The query-plane Web API exists as a contract (tested on an in-memory engine), but
-`smartrag serve` cannot serve kbs yet. Still to come: the kb-aware Web API with its web
-console, `doc list|show|remove`, and PostgreSQL.
+agents. `smartrag serve` runs a web console for kb owners (so far: listing and creating
+kbs). The
+query-plane Web API exists as a contract (tested on an in-memory engine) but is not served
+yet. Still to come: the rest of the console, the kb-aware Web API, `doc list|show|remove`,
+and PostgreSQL.
 
 ## Run
 
@@ -18,9 +20,10 @@ uv venv --python 3.12 && uv pip install -e '.[dev]'   # '.[tables]' adds DuckDB 
 .venv/bin/pytest
 ```
 
-`serve` binds a loopback address only (`127.0.0.1`, `::1` or `localhost`) and does not
-authenticate callers. Access from other machines goes through a gateway in front of it, which
-handles TLS and API keys.
+`serve` binds a loopback address only (`127.0.0.1`, `::1` or `localhost`). Its query plane
+does not authenticate callers: access from other machines goes through a gateway in front of
+it, which handles TLS and API keys. Its web console needs a token and is never put behind a
+gateway (see [Web console](#web-console)).
 
 ## Knowledge bases
 
@@ -52,14 +55,21 @@ Quote any value that contains spaces or `*` (`'**/*.pdf'`), so the shell passes 
 ### General form
 
 ```
-smartrag run [--home DIR] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
-smartrag mcp [--home DIR] [--allow-kb ID]…
-smartrag serve [--host HOST] [--port PORT] [--log-level LEVEL]      # not available yet
+smartrag run [--env FILE] [--home DIR] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
+smartrag mcp [--env FILE] [--home DIR] [--allow-kb ID]…
+smartrag serve [--env FILE] [--home DIR] [--host HOST] [--port PORT]
+               [--console=true|false] [--console-port PORT] [--log-level LEVEL]
 smartrag version
 ```
 
-- `--home` and `--format` belong to `run` and go **before** the subject:
+- `--env`, `--home` and `--format` belong to `run` and go **before** the subject:
   `smartrag run --home ./raghome kb list`, not `smartrag run kb list --home ./raghome`.
+- `--env FILE` reads environment variables (provider keys, `SMARTRAG_*` settings) from a
+  file before anything else: one `NAME=VALUE` per line, `#` comment lines, an optional
+  `export `, and values in quotes taken as written. An unquoted value ends at ` #`. A
+  variable already set in the environment wins over the file. A malformed line stops
+  `run` and `serve` with exit 2, naming the line; `mcp` reports it on stderr and starts
+  without the file.
 - `--home DIR` is the folder that holds all kbs. Without it: `$SMARTRAG_HOME`, else
   `~/.smartrag`.
 - `--format text` (default) prints for people, errors on stderr. `--format json` prints one
@@ -89,7 +99,7 @@ smartrag version
 |---|---|
 | [`kb list`](#kb-list) | List the kbs in the home |
 | [`kb new`](#kb-new) | Create a kb |
-| [`kb set`](#kb-set) | Change a kb's description |
+| [`kb set`](#kb-set) | Change a kb's title or description, or its provider and model before the first sync |
 | [`kb verify`](#kb-verify) | Test the kb's embedding provider with one request |
 | [`kb status`](#kb-status) | Show a kb's settings, index and warnings |
 | [`kb describe`](#kb-describe) | Show what a kb holds: its sources, documents and attributes |
@@ -102,6 +112,7 @@ smartrag version
 | [`kb query`](#kb-query) | Run read-only SQL over a kb's tables |
 | [`source list`](#source-list) | List a kb's sources |
 | [`source add`](#source-add) | Register a folder or file for `kb sync` to follow |
+| [`source set`](#source-set) | Change a source's include and exclude patterns or recursion |
 | [`source remove`](#source-remove) | Unregister a source and remove its documents |
 | [`source test`](#source-test) | Show which files a sync of a source would read |
 | [`table list`](#table-list) | List a kb's table locations and their tables |
@@ -132,6 +143,8 @@ smartrag run --format json kb list
 ```
 smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
                     [--provider PROVIDER_ID] [--model MODEL_PROFILE_ID]
+                    [--base-url URL] [--api-key-env VAR] [--dimensions N] [--max-input-tokens N]
+                    [--chunk-target-tokens N] [--chunk-max-tokens N] [--chunk-min-tokens N]
 smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
                     --remote URL --token-env VAR [--remote-kb REMOTE_ID]
 ```
@@ -145,7 +158,14 @@ a **local** kb: the index is built and kept on this machine.
 | `--title TEXT` | the id | Display name |
 | `--description TEXT` | empty | What the kb contains, at most 300 characters. Agents choose a kb by it and do not see a kb without one; set it later with `kb set` |
 | `--provider PROVIDER_ID` | `gotoai` | Local kb: the embedding provider, from `provider list` |
-| `--model MODEL_PROFILE_ID` | `ruri-v3-310m@8k` | Local kb: one of that provider's models, from `provider list` |
+| `--model MODEL_PROFILE_ID` | `ruri-v3-310m@8k` | Local kb: one of that provider's models, from `provider list`; for `custom`, the model name the endpoint takes |
+| `--base-url URL` | the catalog's | `gotoai` (your own OumiGo deployment) and `custom`: the endpoint's URL, or a `${VAR}` reference. `custom` defaults to `${SMARTRAG_EMBED_BASE_URL}` |
+| `--api-key-env VAR` | the provider's usual variable | The environment variable that holds the provider's key (the name, not the key) |
+| `--dimensions N` | the model's | Shorter vectors, for a model that allows them; required for `custom` |
+| `--max-input-tokens N` | – | `custom`, required: the model's input limit in tokens |
+| `--chunk-target-tokens N` | 500 | Local kb: the chunk size aimed at, in tokens (50–8000) |
+| `--chunk-max-tokens N` | 768 | Local kb: the largest chunk (50–8000), not less than the target. With its heading path (up to half as much again) it must fit the model's input limit, so at most 5461 for an 8k model |
+| `--chunk-min-tokens N` | 80 | Local kb: the smallest chunk (50–8000), not greater than the target |
 | `--remote URL` | – | Makes a **remote** kb instead: the `https://` URL of the Smart RAG server that holds it |
 | `--token-env VAR` | – | Remote kb, required: the name of the environment variable that holds your token for that server (the name, not the token) |
 | `--remote-kb REMOTE_ID` | the `--kb` id | Remote kb: the kb's id on that server |
@@ -153,21 +173,34 @@ a **local** kb: the index is built and kept on this machine.
 ```sh
 smartrag run kb new --kb legal --title 法務ナレッジベース --description "契約書と社内規程"
 smartrag run kb new --kb edinet --provider gotoai --model harrier-oss-v1-0.6b@32k
+smartrag run kb new --kb own --provider custom --model bge-m3 --base-url http://127.0.0.1:9000/v1 \
+                    --api-key-env MY_EMBED_KEY --dimensions 1024 --max-input-tokens 8192
 smartrag run kb new --kb hq-legal --remote https://rag.example.com --token-env HQ_RAG_TOKEN --remote-kb legal
 ```
 
 #### `kb set`
 
 ```
-smartrag run kb set --kb ID --description TEXT
+smartrag run kb set --kb ID [--title TEXT] [--description TEXT]
+                    [--provider PROVIDER_ID] [--model MODEL_PROFILE_ID]
+                    [--base-url URL] [--api-key-env VAR] [--dimensions N] [--max-input-tokens N]
+                    [--chunk-target-tokens N] [--chunk-max-tokens N] [--chunk-min-tokens N]
 ```
 
-Replaces the kb's description in `config.yaml`, keeping the file's comments and formatting.
-`--description` is required, at most 300 characters; `--description ""` empties it, which
-hides the kb from agents.
+Changes `config.yaml`, keeping the file's comments and formatting. Give at least one option.
+
+- `--title`: the display name; not empty. Spaces and line breaks collapse to single spaces.
+- `--description`: at most 300 characters; `--description ""` empties it, which hides the kb
+  from agents.
+- `--provider`, `--model`, the endpoint options and the chunk sizes (as for `kb new`): only
+  until the kb's first sync, since an index holds the vectors of one model, cut by one set
+  of sizes. A provider or model left out
+  stays as it is. When the provider stays, its other settings stay too; when it changes,
+  only `parallelism` is kept.
 
 ```sh
 smartrag run kb set --kb legal --description "契約書と社内規程。判例は含まない。"
+smartrag run kb set --kb legal --provider voyage_ai --model voyage-4-lite
 ```
 
 #### `kb verify`
@@ -181,7 +214,7 @@ the model and the vector size. It sends a few tokens, so a cloud provider bills 
 amount. Exit 1 says what failed.
 
 ```sh
-GOTOAI_EMBED_BASE_URL=http://localhost:7012/v1 smartrag run kb verify --kb edinet
+smartrag run kb verify --kb edinet
 ```
 
 #### `kb status`
@@ -267,7 +300,7 @@ Before any file, it reads each source's attributes folder and applies it if it c
 | `--source SID` | all sources and the sink | Sync only this source (`sink`: only the ingested copies). Documents of other sources are left as they are |
 | `--dry-run` | off | List, extract and chunk the files, and report documents, chunks and estimated tokens. Calls no embedding endpoint and writes nothing |
 | `--force` | off | Re-extract every file, changed or not. Chunks whose text did not change keep their vectors, so only changed text is embedded |
-| `--embedding-parallelism N` | the kb's `embedding.parallelism` (1 unless set) | Embedding requests in flight at once, each in its own worker process. Raise it (e.g. to 4) for a remote endpoint, so the GPU does not wait for the network |
+| `--embedding-parallelism N` | `$SMARTRAG_EMBEDDING_PARALLELISM`, else the kb's `embedding.parallelism` (1 unless set) | Embedding requests in flight at once (1 to 4), each in its own worker process. Raise it for a remote endpoint, so the GPU does not wait for the network. 4 is a hard limit, wherever the value comes from. The variable sets it for every kb on the host, also for the web console's tasks; it can come from an `--env` file |
 | `--adapt-to-rate-limit=true\|false` | `true` | `true`: wait out rate limits (429, or 503 while a model starts), as described under [Embedding providers](#embedding-providers). `false`: stop at the first one |
 | `--refresh SECONDS` | `1` | How often the progress bar is redrawn (at least 0.1) |
 | `--exit-with-parent=true\|false` | `false` | `true`: stop cleanly when stdin closes. For a parent program that starts the sync and may exit, such as an agent application like Kari |
@@ -291,6 +324,11 @@ Not on a terminal: one line per document, with its tokens
 `--format json`: one JSON object per event, one per line (a `document` event carries
 `tokens` and `tokens_estimated`, the part of it Smart RAG estimated), and the report as the
 last line, with `tokens_embedded` and `tokens_embedded_estimated`.
+
+Every run except a dry run keeps its full report in `<kb>/runs/<time>-<operation>.json` and
+adds a row to the kb's run history, `<kb>/history.db` (SQLite: operation, start, end,
+duration, state, error, documents that failed), which the web console lists. A kb's first
+history picks up the reports already in `runs/`.
 
 ```sh
 smartrag run kb sync --kb legal
@@ -330,7 +368,7 @@ smartrag run kb ingest --kb legal ~/Documents/規程 --recursive=true
 
 ```
 smartrag run kb reindex --kb ID --refresh-stale-only [--dry-run] [COMMON]
-smartrag run kb reindex --kb ID --rebuild [--yes] [--dry-run] [COMMON]
+smartrag run kb reindex --kb ID --rebuild [--from-scratch] [--yes] [--dry-run] [COMMON]
 ```
 
 `COMMON` is `--embedding-parallelism N`, `--adapt-to-rate-limit=true|false` and
@@ -340,11 +378,13 @@ smartrag run kb reindex --kb ID --rebuild [--yes] [--dry-run] [COMMON]
 |---|---|
 | `--refresh-stale-only` | Re-process only the documents built by an older Smart RAG pipeline (a new extractor, chunker or chunk setting). New, changed and deleted files are left for the next `kb sync` |
 | `--rebuild` | Build a complete new index beside the live one from all files, then swap it in. Search keeps using the old index meanwhile. Vectors are reused where the vector space is unchanged. This is how a kb moves to a model in another vector space. A stopped rebuild is continued by the next `--rebuild`. Asks first; `--yes` skips the question |
+| `--from-scratch` | With `--rebuild`: unconditionally whole. A stopped rebuild is discarded instead of continued, and the old index lends no vectors, so every chunk is embedded again, at the full embedding cost. The web console's 再作成 does this |
 | `--dry-run` | Report the work; change nothing |
 
 ```sh
 smartrag run kb reindex --kb legal --refresh-stale-only
 smartrag run kb reindex --kb legal --rebuild --yes
+smartrag run kb reindex --kb legal --rebuild --from-scratch --yes
 ```
 
 #### `kb search`
@@ -526,6 +566,23 @@ folders (`.git`, `node_modules`, `.venv`), lock files and attributes folders (`*
 smartrag run source add --kb legal --source kitei ~/Documents/規程 --include '**/*.pdf' --include '**/*.docx'
 smartrag run source add --kb edinet --source data /data/EDINET_DATA/rag/data --exclude 'drafts/**'
 smartrag run source add --kb legal --source share /mnt/legal-share --allow-missing=true
+```
+
+#### `source set`
+
+```
+smartrag run source set --kb ID --source SID [--include GLOB]... [--exclude GLOB]...
+                        [--recursive=true|false]
+```
+
+Changes a source in `config.yaml`, keeping the file's comments; what is not given stays.
+`--include` and `--exclude` each replace their whole list; `--include=` (empty) clears it.
+The next `kb sync` adds the files that now match and removes the documents of those that
+no longer do. `source list` shows each source's documents in the index (`-` before the
+first sync).
+
+```sh
+smartrag run source set --kb legal --source share --include '**/*.pdf' --include '**/*.docx'
 ```
 
 #### `source remove`
@@ -760,11 +817,11 @@ A kb picks a provider and one of its models from the catalog (`provider list`,
 
 | `provider_id` | Models | URL | Key |
 |---|---|---|---|
-| `gotoai` | `ruri-v3-310m@8k`, `harrier-oss-v1-0.6b@8k`, `harrier-oss-v1-0.6b@32k` | `${GOTOAI_EMBED_BASE_URL}` | `${GOTOAI_EMBED_API_KEY}` |
+| `gotoai` | `ruri-v3-310m@8k`, `harrier-oss-v1-0.6b@8k`, `harrier-oss-v1-0.6b@32k` | `https://embed.api.gotoai.com/v1`, or your own OumiGo deployment's | `${GOTOAI_EMBED_API_KEY}` |
 | `voyage_ai` | `voyage-4`, `voyage-4-lite`, `voyage-4-large` | fixed | `${VOYAGE_API_KEY}` |
 | `openai` | `text-embedding-3-small`, `text-embedding-3-large` | fixed | `${OPENAI_API_KEY}` |
 | `google_gemini` | `gemini-embedding-2` | fixed | `${GEMINI_API_KEY}` |
-| `cohere` | `embed-v5.0-pro`, `embed-v5.0-fast` (one vector space) | fixed | `${CO_API_KEY}` |
+| `cohere` | `embed-v5.0-pro`, `embed-v5.0-fast` (one vector space) | fixed | `${COHERE_API_KEY}` |
 | `mistral` | `mistral-embed` | fixed | `${MISTRAL_API_KEY}` |
 | `custom` | any OpenAI-compatible endpoint, described in the config | `${SMARTRAG_EMBED_BASE_URL}` | `${SMARTRAG_EMBED_API_KEY}` |
 
@@ -779,8 +836,10 @@ embedding:
 - The index records its **vector space**: the model's compatibility id, the dimensions, and how
   queries and documents are marked. A model in another space needs `kb reindex --rebuild`; one
   in the same space (harrier `@32k` → `@8k`, `voyage-4` → `voyage-4-lite`) needs nothing.
-- Only `gotoai` and `custom` take a `base_url`; a cloud provider's URL is fixed, so its key
-  cannot be sent elsewhere. A cloud provider without its key fails before sending anything;
+- Only `gotoai` and `custom` take a `base_url`: `gotoai` uses GotoAI's endpoint unless the kb
+  names its own OumiGo deployment (`base_url: ${GOTOAI_EMBED_BASE_URL}`, say), and `custom`
+  uses `${SMARTRAG_EMBED_BASE_URL}` unless the kb names one. A cloud provider's URL is fixed,
+  so its key cannot be sent elsewhere. A cloud provider without its key fails before sending anything;
   a GotoAI or custom endpoint without authentication simply gets no Authorization header.
 - **Rate limits** (`kb sync`, `ingest`, `reindex`; on by default, `--adapt-to-rate-limit=false`
   turns it off): a 429, or GotoAI's 503 while a model starts, is waited out (`Retry-After`, or
@@ -812,10 +871,59 @@ Admin operations (sources, sync, jobs, index, query logs, eval) are **not** part
 the Web API by design: they run through the `smartrag` CLI on the operator host, and the
 query server holds no source credentials.
 
+## Web console
+
+`smartrag serve` starts a web console for kb owners on its own port, separate from the
+query plane's:
+
+```sh
+smartrag serve --home ~/.smartrag
+# Web console: http://127.0.0.1:8610/?token=…
+```
+
+Open the printed address to sign in; the token is exchanged for a session cookie and leaves
+the address bar. An address without the token shows a box to enter it. The console's pages
+are in Japanese. So far:
+
+- **知識ベース一覧** (kbs): each kb with its state (正常, 使用中 and by which command,
+  設定エラー and why). Each kb's id opens its page.
+- **知識ベースを新規作成** opens, in a new tab, the page that creates a kb as `kb new` does:
+  基本情報 (id, title, description, local or remote) and 埋込APIプロバイダー (the provider,
+  its model, and for a custom endpoint its URL, key variable, dimensions and input limit)
+  and チャンク設定 (the three chunk sizes).
+  After 作成 the tab shows the new kb's page. There, 基本情報's 編集 makes the title and
+  description editable, and the provider and model can be changed until the first sync, as
+  `kb set` does. データソース lists the kb's sources, and データソースを追加 adds one as
+  `source add` does: an id, a folder on the server (typed, or picked in a folder browser)
+  with its attributes folder `<folder>.attributes/` shown and checked (a missing one is fine),
+  and the file types to take (all by default), which become include or exclude patterns.
+  Until a source's first indexing, its row offers 対応ファイル種類を編集 and リストから削除;
+  after it, the row shows how many documents it has in the index.
+  インデックス builds and updates the index as `kb sync` and `kb reindex --rebuild --from-scratch` do, in
+  the background, with a progress bar updated every 10 seconds, 中止, and the history of
+  every run from `history.db` (times in JST), 25, 50 or 100 rows a page. スケジュール is still to come.
+- **設定情報** (settings): the kbs' home folder in effect. The console never shows
+  environment variables or their values.
+
+| Option | Variable | Default | Meaning |
+|---|---|---|---|
+| `--console=true\|false` | `SMARTRAG_CONSOLE` | `true` | Start the console. `false` leaves nothing to serve until the query plane is served |
+| `--console-port PORT` | `SMARTRAG_CONSOLE_PORT` | `8610` | The console's port; it must differ from `--port` |
+| – | `SMARTRAG_CONSOLE_TOKEN` | generated at each start | The token, at least 32 characters. When set, `serve` prints the address without it |
+
+- **Loopback only, always with a token.** Whoever holds the token can do what
+  `smartrag run` can, with the rights of the `serve` process. The token lives only in that
+  process: restart `serve` to change it, which signs every browser out.
+- **From another machine:** an SSH tunnel, to any local port:
+  `ssh -L 9000:127.0.0.1:8610 server`, then open `http://localhost:9000/?token=…`.
+- The console accepts only loopback names in `Host`, and a change only from its own
+  origin. Its pages may not be framed.
+- A busy port exits 1 with nothing started; a bad option or setting exits 2.
+
 ## MCP server (agents)
 
 ```sh
-smartrag mcp [--home DIR] [--allow-kb ID]...     # MCP over stdio; spawned by the MCP host
+smartrag mcp [--env FILE] [--home DIR] [--allow-kb ID]...     # MCP over stdio; spawned by the MCP host
 ```
 
 | Tool | Purpose |
@@ -864,5 +972,6 @@ src/smartrag/
   agent/           the agent's view: usable kbs, results without paths, fast-failing embedders
   mcp/             MCP server over agent/ (`smartrag mcp`)
   api/             FastAPI app: query routes, ops routes, error shape
+  console/         the web console: pages over the core library, sign-in and its guard
   cli/             `smartrag run` (kb, source, table, provider), `smartrag serve`, `smartrag mcp`
 ```

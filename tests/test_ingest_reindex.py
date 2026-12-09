@@ -298,3 +298,72 @@ def test_cli_rules(home, synced, originals):
                               str(originals), "--recursive=true", "--dry-run"])
     assert dry.exit_code == 3  # 画像.png would be skipped
     assert json.loads(dry.stdout.splitlines()[-1])["dry_run"] is True
+
+
+def test_a_rebuild_from_scratch_embeds_everything(home, synced):
+    embedder = Embedder()
+    report = reindex_rebuild(home, "legal", embedder=embedder, from_scratch=True)
+    assert report.error is None and report.from_scratch
+    assert report.counts.added == 3 and report.chunks_reused == 0
+    assert embedder.embedded == report.chunks_embedded == report.chunks_written > 0
+    assert not list((home.root / "legal").glob("index.db.rebuild*"))
+
+
+def test_a_rebuild_from_scratch_does_not_continue_a_stopped_one(home, synced):
+    reindex_rebuild(home, "legal", embedder=FailsAfter(2), from_scratch=True)
+    assert (home.root / "legal" / "index.db.rebuild").is_file()
+    embedder = Embedder()
+    report = reindex_rebuild(home, "legal", embedder=embedder, from_scratch=True)
+    assert report.error is None and report.resumed_documents == 0
+    assert report.counts.added == 3 and embedder.embedded == report.chunks_written
+
+
+class _Signed(Embedder):
+    """Vectors whose first value has the given sign: the same text, other vectors."""
+
+    def __init__(self, sign: float) -> None:
+        super().__init__()
+        self.sign = sign
+
+    def embed(self, texts, input_type):
+        return [[self.sign * v[0], *v[1:]] for v in super().embed(texts, input_type)]
+
+
+def test_a_rebuilt_index_is_not_served_the_old_vector_cache(home, synced):
+    import numpy as np
+
+    from smartrag.search.vectors import load_vectors
+
+    kb = home.root / "legal"
+    space = home.status("legal").embedding.vector_space
+    store = SqliteIndex.open(kb / "index.db", readonly=True)
+    load_vectors(store, kb / "cache", space)  # the cache of the old index
+    old_id = store.meta("index_id")
+    store.close()
+    old_files = {p.name for p in (kb / "cache" / "vectors").glob("part-*")}
+
+    reindex_rebuild(home, "legal", embedder=_Signed(-1.0), from_scratch=True)
+    store = SqliteIndex.open(kb / "index.db", readonly=True)
+    assert store.meta("index_id") and store.meta("index_id") != old_id
+    cache = load_vectors(store, kb / "cache", space)
+    rows = store.db.execute("SELECT id, embedding FROM chunks").fetchall()
+    store.close()
+    assert not old_files & {p.name for p in (kb / "cache" / "vectors").glob("part-*")}
+    part = cache.partitions[0]
+    for chunk_id, blob in rows:
+        cached = part.matrix[int(np.where(part.rowids == chunk_id)[0][0])]
+        assert np.sign(cached[0]) == np.sign(np.frombuffer(blob, dtype=np.float32)[0]) == -1
+
+
+def test_a_sync_keeps_the_vector_cache_of_unchanged_partitions(home, synced):
+    from smartrag.search.vectors import load_vectors
+
+    kb = home.root / "legal"
+    space = home.status("legal").embedding.vector_space
+    store = SqliteIndex.open(kb / "index.db", readonly=True)
+    load_vectors(store, kb / "cache", space)
+    store.close()
+    before = {p.name: p.stat().st_mtime_ns for p in (kb / "cache" / "vectors").glob("part-*")}
+    sync_kb(home, "legal", embedder=Embedder())  # nothing changed
+    after = {p.name: p.stat().st_mtime_ns for p in (kb / "cache" / "vectors").glob("part-*")}
+    assert before == after

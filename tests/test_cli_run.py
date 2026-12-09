@@ -46,7 +46,7 @@ def test_kb_lifecycle(run, tmp_path):
 def test_kb_set_description(run):
     run("kb", "new", "--kb", "courtskb")
     updated = _json(run("kb", "set", "--kb=courtskb", "--description=裁判例のナレッジベース"))
-    assert updated == {"kb": "courtskb", "changed": ["description"],
+    assert updated == {"kb": "courtskb", "changed": ["description"], "title": "courtskb",
                        "description": "裁判例のナレッジベース", "notes": updated["notes"]}
     assert _json(run("kb", "status", "--kb", "courtskb"))["description"] == "裁判例のナレッジベース"
     text = run("kb", "set", "--kb", "courtskb", "--description", "裁判例のナレッジベース", fmt="text")
@@ -112,3 +112,38 @@ def test_text_output_is_readable(run, tmp_path):
     assert "法務ナレッジベース" in text and "KB" in text
     status = run("kb", "status", "--kb", "legal", fmt="text").stdout
     assert "not built" in status and "warnings" in status
+
+
+def test_kb_new_and_kb_set_take_the_endpoint_settings(run):
+    invoke = run
+    result = invoke("kb", "new", "--kb", "own", "--provider", "custom", "--model", "bge-m3",
+                    "--base-url", "http://127.0.0.1:9000/v1", "--api-key-env", "MY_KEY",
+                    "--dimensions", "1024", "--max-input-tokens", "8192")
+    assert result.exit_code == 0, result.output
+    result = invoke("kb", "set", "--kb", "own", "--provider", "openai",
+                    "--model", "text-embedding-3-small", "--dimensions", "512")
+    assert result.exit_code == 0, result.output
+    assert _json(result)["changed"] == ["embedding"]
+    result = invoke("kb", "set", "--kb", "own", "--api-key-env", "sk-not-a-name")
+    assert result.exit_code == 2
+    assert invoke("kb", "set", "--kb", "own").exit_code == 2
+
+
+def test_kb_set_title(run):
+    run("kb", "new", "--kb", "legal")
+    result = run("kb", "set", "--kb", "legal", "--title", "法務")
+    assert result.exit_code == 0, result.output
+    assert _json(result)["title"] == "法務" and _json(result)["changed"] == ["title"]
+    assert run("kb", "set", "--kb", "legal", "--title", " ").exit_code == 1
+
+
+def test_kb_new_and_kb_set_take_the_chunk_sizes(run):
+    result = run("kb", "new", "--kb", "legal", "--chunk-target-tokens", "350",
+                 "--chunk-max-tokens", "512")
+    assert result.exit_code == 0, result.output
+    result = run("kb", "set", "--kb", "legal", "--chunk-min-tokens", "100")
+    assert result.exit_code == 0 and _json(result)["changed"] == ["chunk"]
+    assert run("kb", "set", "--kb", "legal", "--chunk-min-tokens", "49").exit_code == 2
+    assert run("kb", "set", "--kb", "legal", "--chunk-max-tokens", "8001").exit_code == 2
+    refused = run("kb", "set", "--kb", "legal", "--chunk-min-tokens", "400")
+    assert refused.exit_code == 1 and _json(refused)["error"]["code"] == "invalid_request"

@@ -1,0 +1,38 @@
+{% macro type_checkboxes(file_types, chosen) %}
+<fieldset class="field">
+  <legend>対応ファイル種類</legend>
+  {% for key, label, extensions in file_types %}
+  <label class="choice"><input type="checkbox" name="types" value="{{ key }}"{% if key in chosen %} checked{% endif %}> {{ label }}{% if extensions %} <span class="hint">（{{ extensions | join(" ") }}）</span>{% endif %}</label>
+  {% endfor %}
+  <p class="hint">すべて選ぶと、Smart RAG が読めるすべてのファイルが対象になります。</p>
+</fieldset>
+{% endmacro %}
+
+{% macro attributes_status(attributes) %}
+  {% if attributes.state == "found" %}
+  <p class="ok">属性情報が存在しています（{{ attributes.files | join("、") }}）。</p>
+  {% elif attributes.state == "no_rows" %}
+  <p class="detail">フォルダはありますが attributes.jsonl がありません。属性なしで索引します。</p>
+  {% endif %}
+  {% if attributes.schema %}
+  <table class="schema">
+    <thead><tr><th>属性</th><th>タイプ</th><th>説明</th><th>備考</th></tr></thead>
+    <tbody>
+    {% for row in attributes.schema %}
+      <tr><td class="nowrap"><code>{{ row.name }}</code></td><td class="nowrap">{{ row.type }}</td><td>{{ row.description }}</td><td>{{ row.notes }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="hint">schema.json に書かれていない属性は、文字列として読みます。</p>
+  {% elif attributes.state == "found" and "schema" not in attributes %}
+  <p class="hint">schema.json がないため、すべての属性を文字列として読みます。</p>
+  {% endif %}
+  {% if attributes.schema_warnings %}
+  <ul class="warnings">
+    {% for warning in attributes.schema_warnings %}<li>{{ warning }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if attributes.state == "missing" %}
+  <p class="detail">データ属性情報は見つかりませんでした。属性なしで索引します（エラーにはなりません）。後から作れば、次の同期で読み込みます。</p>
+  {% endif %}
+{% endmacro %}

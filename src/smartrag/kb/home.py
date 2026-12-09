@@ -7,6 +7,7 @@
     index.db           SQLite index, created by the first sync
     sink/              files copied in by `kb ingest`
     cache/  runs/      derived vector cache; per-run sync reports
+    history.db         one row per run, for listing and paging (`smartrag.kb.runs`)
     smartrag.lock      held by a sync or a config change
   factory/
     config.yaml        kind: remote — endpoint and token reference only
@@ -35,6 +36,7 @@ from smartrag.kb.config import (
     ID_PATTERN,
     MAX_DESCRIPTION,
     SINK_ID,
+    ChunkConfig,
     ConfigDocument,
     EmbeddingConfig,
     KbConfig,
@@ -46,7 +48,9 @@ from smartrag.kb.config import (
 )
 from smartrag.kb.lock import kb_lock, read_lock
 from smartrag.kb.models import (
+    ChunkSettings,
     EmbeddingInfo,
+    EndpointSettings,
     EnvInfo,
     IndexInfo,
     KbCreated,
@@ -147,14 +151,19 @@ class Home:
 
     def new(self, kb_id: str, *, title: str | None = None, description: str = "",
             provider_id: str = DEFAULT_PROVIDER, model_profile_id: str = DEFAULT_MODEL,
+            endpoint: EndpointSettings | None = None, chunk: ChunkSettings | None = None,
             remote: str | None = None,
             remote_kb: str | None = None, token_env: str | None = None) -> KbCreated:
+        """Create the kb's folder and config.yaml. `endpoint` adds the provider settings a
+        kb may set beyond the provider and model (a custom endpoint needs them); `chunk`
+        its chunk sizes, the defaults otherwise."""
         kb_dir = self.kb_dir(kb_id)
         if kb_dir.exists():
             raise Conflict(f"kb {kb_id!r} already exists in {self.root}", {"kb": kb_id})
         description = _checked_description(description)
         config = self._new_config(kb_id, title, description, provider_id, model_profile_id,
-                                  remote, remote_kb, token_env)
+                                  endpoint or EndpointSettings(), chunk, remote, remote_kb,
+                                  token_env)
 
         created_root = not self.root.exists()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -177,13 +186,17 @@ class Home:
 
     @staticmethod
     def _new_config(kb_id: str, title: str | None, description: str, provider_id: str,
-                    model_profile_id: str, remote: str | None, remote_kb: str | None,
-                    token_env: str | None) -> KbConfig:
+                    model_profile_id: str, endpoint: EndpointSettings,
+                    chunk: ChunkSettings | None, remote: str | None,
+                    remote_kb: str | None, token_env: str | None) -> KbConfig:
         if token_env is not None and not ENV_REF.match(f"${{{token_env}}}"):
             raise InvalidRequest(f"--token-env must be an environment variable name, "
                                  f"not {token_env!r}")
         try:
             if remote is not None:
+                if chunk is not None and chunk.model_dump(exclude_none=True):
+                    raise InvalidRequest("chunk sizes apply to a local kb; a remote kb's "
+                                         "server chunks its documents")
                 if not token_env:
                     raise InvalidRequest(
                         "a remote kb needs --token-env: the environment variable that holds "
@@ -196,7 +209,8 @@ class Home:
             if remote_kb is not None or token_env is not None:
                 raise InvalidRequest("--remote-kb and --token-env apply only with --remote")
             return KbConfig(id=kb_id, title=title or kb_id, description=description,
-                            embedding=_new_embedding(provider_id, model_profile_id))
+                            embedding=_new_embedding(provider_id, model_profile_id, endpoint),
+                            chunk=_new_chunk(ChunkConfig(), chunk))
         except ConfigError as exc:
             raise InvalidRequest(exc.message, {"kb": kb_id}) from exc
         except ValidationError as exc:
@@ -282,27 +296,88 @@ class Home:
 
     # --- kb set --------------------------------------------------------------------
 
-    def set(self, kb_id: str, *, description: str | None = None) -> KbUpdated:
-        """Change the settings people write: v1 the description (`--title` later).
-        Edits config.yaml in place, under the kb lock."""
-        if description is None:
-            raise InvalidRequest("nothing to set: give --description")
-        text = _checked_description(description)
+    def set(self, kb_id: str, *, title: str | None = None,
+            description: str | None = None) -> KbUpdated:
+        """Change the settings people write: the title and the description. Edits
+        config.yaml in place, under the kb lock."""
+        if title is None and description is None:
+            raise InvalidRequest("nothing to set: give --title or --description")
+        new_title = _checked_title(title) if title is not None else None
+        text = _checked_description(description) if description is not None else None
         self.document(kb_id)  # NotFound before taking a lock in a folder that is not a kb
         changed: list[str] = []
         with kb_lock(self.kb_dir(kb_id), "kb set"):
             document = self.document(kb_id)
-            if document.model.description != text:
+            if new_title is not None and document.model.title != new_title:
+                document.set_title(new_title)
+                changed.append("title")
+            if text is not None and document.model.description != text:
                 document.set_description(text)
-                document.save()
                 changed.append("description")
+            if changed:
+                document.save()
         notes = []
-        if not text:
+        if text is not None and not text:
             notes.append("With no description, agents do not see this kb.")
         elif changed:
-            notes.append("A running `smartrag mcp` lists the new text at once, and puts it in "
+            notes.append("A running `smartrag mcp` lists the change at once, and puts it in "
                          "its instructions when it restarts.")
-        return KbUpdated(kb=kb_id, changed=changed, description=text, notes=notes)
+        return KbUpdated(kb=kb_id, changed=changed, title=document.model.title,
+                         description=document.model.description, notes=notes)
+
+    def set_embedding(self, kb_id: str, *, provider_id: str | None = None,
+                      model_profile_id: str | None = None,
+                      endpoint: EndpointSettings | None = None,
+                      chunk: ChunkSettings | None = None) -> KbUpdated:
+        """Change the kb's provider, model and chunk sizes, allowed until its first sync: an
+        index holds vectors of one model, cut by one set of sizes. A provider or model left
+        out stays as it is; so do the other settings when the provider stays, and only
+        `parallelism` carries over when it changes. A chunk size left out stays. Both
+        sections are checked together, since the largest chunk must fit the model."""
+        document = self.document(kb_id)
+        kb_dir = self.kb_dir(kb_id)
+        if document.model.kind != "local" or document.model.embedding is None:
+            raise InvalidRequest(f"kb {kb_id!r} is remote: its server does the embedding",
+                                 {"kb": kb_id})
+        with kb_lock(kb_dir, "kb set"):
+            if (kb_dir / INDEX_FILE).exists() or (kb_dir / REBUILD_FILE).exists():
+                raise InvalidRequest(
+                    f"kb {kb_id!r} has an index, so its model and chunk sizes are fixed; "
+                    "create a new kb for others", {"kb": kb_id})
+            document = self.document(kb_id)
+            current = document.model.embedding
+            assert current is not None
+            provider = provider_id or current.provider_id
+            same_provider = provider == current.provider_id
+            settings = endpoint or EndpointSettings()
+            if same_provider:
+                settings = EndpointSettings(**{
+                    name: getattr(current, name) if value is None else value
+                    for name, value in settings.model_dump().items()})
+            try:
+                embedding = _new_embedding(provider, model_profile_id or current.model_profile_id,
+                                           settings)
+                embedding = embedding.model_copy(update={"parallelism": current.parallelism})
+                if same_provider and current.batch_size != embedding.batch_size:
+                    embedding = EmbeddingConfig.model_validate(
+                        {**embedding.model_dump(exclude_none=True),
+                         "batch_size": current.batch_size})
+                current_chunk = document.model.chunk or ChunkConfig()
+                new_chunk = _new_chunk(current_chunk, chunk)
+            except ValidationError as exc:
+                raise InvalidRequest(describe_validation_error(exc), {"kb": kb_id}) from exc
+            changed = ([] if embedding == current else ["embedding"]) + \
+                ([] if new_chunk == current_chunk else ["chunk"])
+            if changed:
+                try:
+                    document.set_embedding(embedding, new_chunk)
+                except ConfigError as exc:
+                    raise InvalidRequest(exc.message, {"kb": kb_id}) from exc
+                document.save()
+        missing = document.model.missing_env()
+        notes = [f"Set {', '.join(missing)} in the environment."] if missing else []
+        return KbUpdated(kb=kb_id, changed=changed, title=document.model.title,
+                         description=document.model.description, notes=notes)
 
     # --- kb remove -----------------------------------------------------------------
 
@@ -336,17 +411,39 @@ class Home:
                          kept_sink=str(sink) if sink is not None and not inside else None)
 
 
-def _new_embedding(provider_id: str, model_profile_id: str) -> EmbeddingConfig:
-    """A new kb's embedding section. Each variable the provider reads is written out, so
-    the file shows what to set; a cloud provider's fixed URL is not."""
+def _new_embedding(provider_id: str, model_profile_id: str,
+                   endpoint: EndpointSettings) -> EmbeddingConfig:
+    """A kb's embedding section. Each variable the provider reads is written out, so the
+    file shows what to set; a URL from the catalog is not. A custom endpoint's model is
+    named by its id, unless the kb states another canonical name."""
+    if not model_profile_id.strip():
+        raise InvalidRequest("give the model: its profile id, or a custom endpoint's model name")
     provider = catalog().get(provider_id)
-    if provider is None or provider_id == CUSTOM:
-        # `custom` needs more than an id: write it by hand. An unknown id fails validation.
+    if provider is None:
         return EmbeddingConfig(provider_id=provider_id, model_profile_id=model_profile_id)
-    return EmbeddingConfig(
-        provider_id=provider_id, model_profile_id=model_profile_id,
-        base_url=None if provider.fixed_url else f"${{{provider.base_url_env}}}",
-        api_key=f"${{{provider.api_key_env}}}" if provider.api_key_env else None)
+    fields = endpoint.model_dump(exclude_none=True)
+    fields.setdefault("api_key", f"${{{provider.api_key_env}}}" if provider.api_key_env
+                      else None)
+    if provider.base_url is None:
+        fields.setdefault("base_url", f"${{{provider.base_url_env}}}")
+    if provider_id == CUSTOM:
+        fields.setdefault("model_canonical_name", model_profile_id)
+    return EmbeddingConfig(provider_id=provider_id, model_profile_id=model_profile_id,
+                           **{k: v for k, v in fields.items() if v is not None})
+
+
+def _new_chunk(base: ChunkConfig, settings: ChunkSettings | None) -> ChunkConfig:
+    """`base` with the sizes `settings` gives; checked, so a bad size raises
+    ValidationError."""
+    given = settings.model_dump(exclude_none=True) if settings is not None else {}
+    return ChunkConfig.model_validate({**base.model_dump(), **given})
+
+
+def _checked_title(text: str) -> str:
+    title = " ".join(text.split())
+    if not title:
+        raise InvalidRequest("the title cannot be empty")
+    return title
 
 
 def _checked_description(text: str) -> str:

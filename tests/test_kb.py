@@ -50,7 +50,7 @@ def test_new_local_kb_layout_and_permissions(home):
     assert config.embedding is not None
     assert (config.embedding.provider_id, config.embedding.model_profile_id) == \
         ("gotoai", "ruri-v3-310m@8k")
-    assert config.embedding.base_url == "${GOTOAI_EMBED_BASE_URL}"
+    assert config.embedding.base_url is None  # GotoAI's endpoint, from the catalog
     assert config.embedding.api_key == "${GOTOAI_EMBED_API_KEY}"
     assert config.sink == "sink" and config.sources == []
 
@@ -337,3 +337,103 @@ def test_hand_edits_that_break_the_rules_are_caught_on_load(home):
         "${GOTOAI_EMBED_API_KEY}", "sk-live-123"), encoding="utf-8")
     with pytest.raises(ConfigError, match="environment variable reference"):
         home.load("legal")
+
+
+# --- the embedding section: a custom endpoint, and changes before the first sync ---------
+
+
+def test_new_kb_with_a_custom_endpoint(home):
+    from smartrag.kb.models import EndpointSettings
+
+    home.new("own", provider_id="custom", model_profile_id="bge-m3",
+             endpoint=EndpointSettings(base_url="http://127.0.0.1:9000/v1",
+                                       api_key="${MY_KEY}", dimensions=1024,
+                                       max_input_tokens=8192))
+    embedding = home.load("own").embedding
+    assert embedding.model_canonical_name == "bge-m3"
+    assert (embedding.base_url, embedding.api_key) == ("http://127.0.0.1:9000/v1", "${MY_KEY}")
+    with pytest.raises(InvalidRequest, match="dimensions"):
+        home.new("bad", provider_id="custom", model_profile_id="bge-m3")
+    with pytest.raises(InvalidRequest, match="give the model"):
+        home.new("bad", provider_id="custom", model_profile_id=" ")
+    with pytest.raises(InvalidRequest, match="never the secret"):
+        home.new("bad", provider_id="openai", model_profile_id="text-embedding-3-small",
+                 endpoint=EndpointSettings(api_key="sk-abc"))
+    assert not home.kb_dir("bad").exists()
+
+
+def test_set_embedding_until_the_first_sync(home, monkeypatch):
+    monkeypatch.delenv("COHERE_API_KEY", raising=False)
+    home.new("legal")
+    text = home.kb_dir("legal").joinpath(CONFIG_FILE).read_text(encoding="utf-8")
+    home.kb_dir("legal").joinpath(CONFIG_FILE).write_text(
+        "# mine\n" + text.replace("parallelism: 1", "parallelism: 4"), encoding="utf-8")
+    result = home.set_embedding("legal", provider_id="cohere",
+                                model_profile_id="embed-v5.0-fast")
+    assert result.changed == ["embedding"]
+    assert result.notes == ["Set COHERE_API_KEY in the environment."]
+    embedding = home.load("legal").embedding
+    assert (embedding.provider_id, embedding.model_profile_id) == ("cohere", "embed-v5.0-fast")
+    assert embedding.api_key == "${COHERE_API_KEY}" and embedding.parallelism == 4
+    assert home.kb_dir("legal").joinpath(CONFIG_FILE).read_text(
+        encoding="utf-8").startswith("# mine\n")
+    assert home.set_embedding("legal", model_profile_id="embed-v5.0-fast").changed == []
+    home.set_embedding("legal", model_profile_id="embed-v5.0-pro")
+    assert home.load("legal").embedding.provider_id == "cohere"
+    (home.kb_dir("legal") / "index.db").write_bytes(b"")
+    with pytest.raises(InvalidRequest, match="has an index"):
+        home.set_embedding("legal", provider_id="openai",
+                           model_profile_id="text-embedding-3-small")
+    assert home.load("legal").embedding.model_profile_id == "embed-v5.0-pro"
+
+
+def test_set_embedding_is_refused_for_a_remote_or_locked_kb(home):
+    home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
+    with pytest.raises(InvalidRequest, match="remote"):
+        home.set_embedding("factory", provider_id="openai")
+    home.new("legal")
+    with kb_lock(home.kb_dir("legal"), "kb sync"), pytest.raises(KbLocked):
+        home.set_embedding("legal", provider_id="openai",
+                           model_profile_id="text-embedding-3-small")
+
+
+def test_set_the_title(home):
+    home.new("legal", description="契約書")
+    path = home.kb_dir("legal") / CONFIG_FILE
+    path.write_text("# mine\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    result = home.set("legal", title="  法務   ナレッジ ")
+    assert result.changed == ["title"] and result.title == "法務 ナレッジ"
+    assert home.load("legal").title == "法務 ナレッジ"
+    assert path.read_text(encoding="utf-8").startswith("# mine\n")
+    both = home.set("legal", title="法務", description="契約書と規程")
+    assert both.changed == ["title", "description"]
+    assert (both.title, both.description) == ("法務", "契約書と規程")
+    assert home.set("legal", title="法務", description="契約書と規程").changed == []
+    with pytest.raises(InvalidRequest, match="title cannot be empty"):
+        home.set("legal", title=" \n ")
+    assert home.load("legal").title == "法務"
+
+
+def test_chunk_sizes_at_creation_and_until_the_first_sync(home):
+    from smartrag.kb.models import ChunkSettings
+
+    home.new("legal", chunk=ChunkSettings(target_tokens=350, max_tokens=512))
+    chunk = home.load("legal").chunk
+    assert (chunk.target_tokens, chunk.max_tokens, chunk.min_tokens) == (350, 512, 80)
+    assert home.set_embedding("legal", chunk=ChunkSettings(min_tokens=100)).changed == ["chunk"]
+    assert home.load("legal").chunk.min_tokens == 100
+    with pytest.raises(InvalidRequest, match="cannot be less than chunk.target_tokens"):
+        home.set_embedding("legal", chunk=ChunkSettings(max_tokens=300))
+    with pytest.raises(InvalidRequest, match="cannot be greater than chunk.target_tokens"):
+        home.set_embedding("legal", chunk=ChunkSettings(min_tokens=400))
+    with pytest.raises(InvalidRequest, match="input limit of 8192"):
+        home.set_embedding("legal", chunk=ChunkSettings(max_tokens=6000))
+    changed = home.set_embedding("legal", model_profile_id="harrier-oss-v1-0.6b@32k",
+                                 chunk=ChunkSettings(target_tokens=5000, max_tokens=8000))
+    assert changed.changed == ["embedding", "chunk"]
+    (home.kb_dir("legal") / "index.db").write_bytes(b"")
+    with pytest.raises(InvalidRequest, match="has an index"):
+        home.set_embedding("legal", chunk=ChunkSettings(target_tokens=6000))
+    with pytest.raises(InvalidRequest, match="local kb"):
+        home.new("factory", remote="https://rag.example.jp", token_env="T",
+                 chunk=ChunkSettings(max_tokens=600))

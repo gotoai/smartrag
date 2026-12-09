@@ -160,7 +160,21 @@ def test_pptx_slides_in_position_order_with_notes(tmp_path):
 
 # --- chunking ----------------------------------------------------------------------
 
-CONFIG = ChunkConfig(target_tokens=60, max_tokens=100, min_tokens=20)
+def _small(**sizes: int) -> ChunkConfig:
+    """Chunk sizes below the config's range, to test the chunker at a small scale. The
+    range (50-8000) is a rule for config.yaml, not for the algorithm."""
+    return ChunkConfig.model_construct(**sizes)
+
+
+CONFIG = _small(target_tokens=60, max_tokens=100, min_tokens=20)
+
+
+@pytest.mark.parametrize("sizes", [{"min_tokens": 49}, {"target_tokens": 8001},
+                                   {"max_tokens": 49, "target_tokens": 49, "min_tokens": 49}])
+def test_a_config_keeps_chunk_sizes_within_50_to_8000(sizes):
+    with pytest.raises(ValueError):
+        ChunkConfig(**sizes)
+    assert ChunkConfig(target_tokens=50, max_tokens=8000, min_tokens=50).max_tokens == 8000
 
 
 def test_token_estimate():
@@ -219,8 +233,7 @@ def test_oversized_paragraphs_split_at_sentences_then_windows():
 
 def test_small_tail_merges_into_the_previous_chunk():
     units = [Unit("あ" * 80), Unit("い" * 10)]
-    _text, chunks = chunk_units(units, ChunkConfig(target_tokens=50, max_tokens=100,
-                                                   min_tokens=20))
+    _text, chunks = chunk_units(units, _small(target_tokens=50, max_tokens=100, min_tokens=20))
     assert len(chunks) == 1 and chunks[0].text.endswith("い" * 10)
 
 

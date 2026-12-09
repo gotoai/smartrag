@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 from collections.abc import Callable
@@ -64,11 +65,12 @@ from smartrag.extract.units import EXTRACTOR_VERSION, Extracted, extract
 from smartrag.index import LEXIFY_VERSION, SqliteIndex, lexify
 from smartrag.index.store import ChunkRow, DocumentRow, unpack_vector
 from smartrag.kb.attributes import normalize_path, sync_attributes
-from smartrag.kb.config import SINK_ID, KbConfig
+from smartrag.kb.config import MAX_EMBEDDING_PARALLELISM, SINK_ID, KbConfig
 from smartrag.kb.embed_pool import EmbedPool
 from smartrag.kb.home import INDEX_FILE, Home
 from smartrag.kb.lock import kb_lock
 from smartrag.kb.models import SourceSync, SyncIssue, SyncReport
+from smartrag.kb.runs import free_report_path, record_run
 from smartrag.kb.sources import (
     SINK_SIDECAR,
     ListedFile,
@@ -81,6 +83,9 @@ from smartrag.kb.sources import (
 from smartrag.search.vectors import refresh_after_write
 
 Progress = Callable[[dict[str, Any]], None]
+Gate = Callable[[], None]
+"""Called between documents; returning lets the run go on. A caller pauses a run by not
+returning yet; the time spent in it is recorded as `paused_ms`, not as work."""
 
 _MAX_ISSUES_LISTED = 200
 _PATH_SEPARATORS = re.compile(r"[/\\._\-]+")
@@ -125,8 +130,10 @@ class _Run:
     def __init__(self, home: Home, config: KbConfig, store: SqliteIndex | None,
                  embedder: Embedder | None, report: SyncReport, force: bool,
                  progress: Progress | None, *, only_stale: bool = False,
-                 donor: SqliteIndex | None = None) -> None:
+                 donor: SqliteIndex | None = None, gate: Gate | None = None) -> None:
         self.home = home
+        self.gate = gate
+        """Called after each document; it may block, a pause, whose time is not work."""
         self.config = config
         self.store = store
         self.embedder = embedder
@@ -224,7 +231,13 @@ class _Run:
         self._done += 1
         self._emit(event="document", source=source, path=path, status=status, chunks=chunks,
                    n=self._done, total=self._total, tokens=tokens.total,
-                   tokens_estimated=tokens.estimated)
+                   tokens_estimated=tokens.estimated,
+                   run_chunks_embedded=self.report.chunks_embedded,
+                   run_tokens_estimated=self.report.tokens_estimated)
+        if self.gate is not None:
+            started = time.monotonic()
+            self.gate()
+            self.report.paused_ms += int((time.monotonic() - started) * 1000)
 
     def _file(self, target: SyncTarget, listed: ListedFile,
               old: DocumentRow | None) -> tuple[str, int] | None:
@@ -469,12 +482,13 @@ def sync_kb(home: Home, kb_id: str, *, source: str | None = None, dry_run: bool 
             force: bool = False, only_stale: bool = False, embedder: Embedder | None = None,
             progress: Progress | None = None, operation: str | None = None,
             embedding_parallelism: int | None = None,
-            adapt_to_rate_limit: bool = True) -> SyncReport:
+            adapt_to_rate_limit: bool = True, gate: Gate | None = None) -> SyncReport:
     """Sync a kb. `only_stale` (for `kb reindex --refresh-stale-only`) re-processes only documents built
     by an older pipeline version: no new files, no removals. `operation` labels the run's
     report when another command runs the sync (`kb ingest`). `embedding_parallelism`
     overrides the config's `embedding.parallelism` for this run. `adapt_to_rate_limit`
-    waits out rate limits instead of stopping the run."""
+    waits out rate limits instead of stopping the run. `gate` is called between documents
+    and may block to pause the run (`Gate`)."""
     config, targets, report = _prepare(home, kb_id, source, dry_run,
                                        operation or ("reindex-stale" if only_stale else "sync"),
                                        embedding_parallelism, adapt_to_rate_limit)
@@ -493,8 +507,9 @@ def sync_kb(home: Home, kb_id: str, *, source: str | None = None, dry_run: bool 
             sync_kb_tables(config, kb_dir, report, dry_run=True, only_stale=only_stale)
         return _finish(report, started, None)
     with kb_lock(kb_dir, "kb reindex --refresh-stale-only" if only_stale else "kb sync"):
+        report.created_index = not index_path.is_file()
         sync_into(home, config, index_path, report, targets, source, force=force,
-                  only_stale=only_stale, embedder=embedder, progress=progress)
+                  only_stale=only_stale, embedder=embedder, progress=progress, gate=gate)
         refresh_after_write(index_path, kb_dir / "cache", report.vector_space)
         if source is None and not report.interrupted:
             sync_kb_tables(config, kb_dir, report, only_stale=only_stale)
@@ -514,12 +529,36 @@ def sync_kb_tables(config: KbConfig, kb_dir: Path, report: SyncReport, *,
         report.error = (f"{report.error}; " if report.error else "") + f"tables: {exc.message}"
 
 
+PARALLELISM_ENV = "SMARTRAG_EMBEDDING_PARALLELISM"
+
+
+def embedding_parallelism_setting(given: int | None, config: KbConfig) -> int:
+    """The embedding requests a run keeps in flight: the run's own value
+    (`--embedding-parallelism`), else `SMARTRAG_EMBEDDING_PARALLELISM`, else the kb's
+    `embedding.parallelism`."""
+    if given is not None:
+        return given
+    raw = os.environ.get(PARALLELISM_ENV, "").strip()
+    if raw:
+        if not raw.isdigit() or not 1 <= int(raw) <= MAX_EMBEDDING_PARALLELISM:
+            raise InvalidRequest(f"{PARALLELISM_ENV} must be a whole number from 1 to "
+                                 f"{MAX_EMBEDDING_PARALLELISM}, not {raw!r}",
+                                 {"variable": PARALLELISM_ENV,
+                                  "limit": MAX_EMBEDDING_PARALLELISM})
+        return int(raw)
+    assert config.embedding is not None
+    return config.embedding.parallelism
+
+
 def _prepare(home: Home, kb_id: str, source: str | None, dry_run: bool, operation: str,
              embedding_parallelism: int | None = None, adapt_to_rate_limit: bool = True,
              ) -> tuple[KbConfig, list[SyncTarget], SyncReport]:
-    if embedding_parallelism is not None and embedding_parallelism < 1:
-        raise InvalidRequest("the embedding parallelism must be at least 1",
-                             {"embedding_parallelism": embedding_parallelism})
+    if embedding_parallelism is not None and not \
+            1 <= embedding_parallelism <= MAX_EMBEDDING_PARALLELISM:
+        raise InvalidRequest(f"the embedding parallelism must be from 1 to "
+                             f"{MAX_EMBEDDING_PARALLELISM}, not {embedding_parallelism}",
+                             {"embedding_parallelism": embedding_parallelism,
+                              "limit": MAX_EMBEDDING_PARALLELISM})
     config = home.load(kb_id)
     if config.kind == "remote":
         raise InvalidRequest(f"kb {kb_id!r} is remote: its sources are managed by its server",
@@ -530,8 +569,8 @@ def _prepare(home: Home, kb_id: str, source: str | None, dry_run: bool, operatio
                         started_at=_now(), provider_id=spec.provider_id,
                         model_profile_id=spec.model_profile_id, vector_space=spec.space.key,
                         pipeline_version=pipeline_version(config),
-                        embedding_parallelism=embedding_parallelism
-                        or config.embedding.parallelism,
+                        embedding_parallelism=embedding_parallelism_setting(
+                            embedding_parallelism, config),
                         adapt_to_rate_limit=adapt_to_rate_limit)
     return config, sync_targets(home, config, source), report
 
@@ -540,6 +579,7 @@ def sync_into(home: Home, config: KbConfig, index_path: Path, report: SyncReport
               targets: list[SyncTarget], source: str | None, *, force: bool = False,
               only_stale: bool = False, embedder: Embedder | None = None,
               progress: Progress | None = None, donor: SqliteIndex | None = None,
+              gate: Gate | None = None,
               first_generation: int | None = None) -> None:
     """The sync itself, into `index_path`, by a caller already holding the kb lock.
     `donor` lends vectors (a rebuild's old index); `first_generation` starts a new
@@ -556,7 +596,7 @@ def sync_into(home: Home, config: KbConfig, index_path: Path, report: SyncReport
                 store.set_meta("generation", str(first_generation))
         _check_space(store, spec)
         run = _Run(home, config, store, embedder, report, force, progress,
-                   only_stale=only_stale, donor=donor)
+                   only_stale=only_stale, donor=donor, gate=gate)
         _execute(run, targets, source)
         store.set_meta("last_sync_at", _now())
         store.db.commit()
@@ -627,11 +667,11 @@ def _origin_of(path: Path) -> str | None:
 
 def _finish(report: SyncReport, started: float, runs_dir: Path | None) -> SyncReport:
     report.finished_at = _now()
-    report.took_ms = int((time.monotonic() - started) * 1000)
+    report.took_ms = max(0, int((time.monotonic() - started) * 1000) - report.paused_ms)
     if runs_dir is not None:
         runs_dir.mkdir(mode=0o700, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        path = runs_dir / f"{stamp}-{report.operation}.json"
+        path = free_report_path(runs_dir, datetime.now(timezone.utc), report.operation)
         report.report_path = str(path)
         path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        record_run(runs_dir.parent, report)
     return report

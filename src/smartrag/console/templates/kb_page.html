@@ -1,0 +1,439 @@
+{% extends "base.html" %}
+{% from "_provider.html" import provider_fields, chunk_fields %}
+{% from "_sources.html" import type_checkboxes, attributes_status %}
+{% block title %}{% if kb %}{{ kb.title }}{% else %}知識ベースを新規作成{% endif %}{% endblock %}
+{% block topics %}
+    {% for key, label in sections %}
+    <a href="#topic-{{ key }}" data-topic="{{ key }}">{{ label }}</a>
+    {% endfor %}
+{% endblock %}
+{% block view %}
+<div class="view-head">
+  {% if kb %}
+  <h1>{{ kb.title }} <code class="sub">{{ kb.id }}</code></h1>
+  {% else %}
+  <h1>知識ベースを新規作成</h1>
+  {% endif %}
+</div>
+{% if created %}
+<div class="notice">
+  <p>知識ベース <code>{{ kb.id }}</code> を作成しました。</p>
+  {% if missing_env %}
+  <p>未設定の環境変数: {% for name in missing_env %}<code>{{ name }}</code>{% if not loop.last %}、{% endif %}{% endfor %}。設定してから <code>serve</code> を再起動してください。</p>
+  {% endif %}
+</div>
+{% endif %}
+{% if error %}
+<div class="notice notice-error">
+  <p>作成できませんでした。</p>
+  <p><code>{{ error.code }}</code>: {{ error.message }}</p>
+</div>
+{% endif %}
+<div class="sections">
+
+  <section id="topic-basic" class="section">
+    {% if kb and editing == "basic" %}
+    <h2>基本情報</h2>
+    {% if basic_error %}
+    <div class="notice notice-error">
+      <p>保存できませんでした。</p>
+      <p><code>{{ basic_error.code }}</code>: {{ basic_error.message }}</p>
+    </div>
+    {% endif %}
+    <form id="kb-basic" method="post" action="/kbs/{{ kb.id }}/basic" class="form">
+      <div class="field">
+        <span class="label">知識ベースID</span>
+        <p><code>{{ kb.id }}</code> <span class="hint">（変更できません）</span></p>
+      </div>
+      <div class="field">
+        <label for="title">タイトル</label>
+        <input id="title" name="title" value="{{ basic.title }}" autofocus>
+      </div>
+      <div class="field">
+        <label for="description">説明</label>
+        <textarea id="description" name="description" rows="4" maxlength="{{ max_description }}">{{ basic.description }}</textarea>
+        <p class="hint">エージェントはこの説明で知識ベースを選びます。空にするとエージェントには見えなくなります（{{ max_description }}文字まで）。</p>
+      </div>
+      <div class="field">
+        <span class="label">種類</span>
+        <p>{{ kinds[kb.kind] }} <span class="hint">（変更できません）</span></p>
+      </div>
+      <div class="actions">
+        <button type="submit">保存</button>
+        <a href="/kbs/{{ kb.id }}">キャンセル</a>
+      </div>
+    </form>
+    {% elif kb %}
+    <div class="section-head">
+      <h2>基本情報</h2>
+      <a class="button" href="/kbs/{{ kb.id }}?edit=basic">編集</a>
+    </div>
+    {% if saved == "basic" %}
+    <div class="notice"><p>基本情報を保存しました。</p></div>
+    {% endif %}
+    <table class="facts">
+      <tr><th>知識ベースID</th><td><code>{{ kb.id }}</code></td></tr>
+      <tr><th>タイトル</th><td>{{ kb.title }}</td></tr>
+      <tr><th>説明</th><td class="pre">{% if kb.description %}{{ kb.description }}{% else %}<span class="empty">（なし: エージェントには見えません）</span>{% endif %}</td></tr>
+      <tr><th>種類</th><td>{{ kinds[kb.kind] }}</td></tr>
+      {% if kb.remote %}
+      <tr><th>サーバーURL</th><td><code>{{ kb.remote.endpoint }}</code></td></tr>
+      <tr><th>リモートの知識ベースID</th><td><code>{{ kb.remote.kb }}</code></td></tr>
+      <tr><th>トークン</th><td><code>{{ kb.remote.token }}</code></td></tr>
+      {% endif %}
+    </table>
+    {% else %}
+    <h2>基本情報</h2>
+    <form id="kb-new" method="post" action="/new-kb" class="form" novalidate>
+      <div class="field">
+        <label for="kb">知識ベースID <span class="req">必須</span></label>
+        <input id="kb" name="kb" value="{{ form.kb }}" maxlength="64" autocomplete="off" autofocus>
+        <p class="hint">英小文字・数字・「-」「_」で64文字まで（先頭は英小文字か数字）。フォルダ名にもなり、後から変えられません。</p>
+      </div>
+      <div class="field">
+        <label for="title">タイトル</label>
+        <input id="title" name="title" value="{{ form.title }}">
+        <p class="hint">省略するとIDになります。</p>
+      </div>
+      <div class="field">
+        <label for="description">説明</label>
+        <textarea id="description" name="description" rows="3" maxlength="{{ max_description }}">{{ form.description }}</textarea>
+        <p class="hint">エージェントはこの説明で知識ベースを選びます。空のままだとエージェントには見えません（{{ max_description }}文字まで）。</p>
+      </div>
+      <fieldset class="field">
+        <legend>種類</legend>
+        <label class="choice"><input type="radio" name="kind" value="local" id="kind-local"{% if form.kind != "remote" %} checked{% endif %}> ローカル（このホストで索引を作る）</label>
+        <label class="choice"><input type="radio" name="kind" value="remote" id="kind-remote"{% if form.kind == "remote" %} checked{% endif %}> リモート（別の Smart RAG サーバーの知識ベース）</label>
+      </fieldset>
+      <div class="remote-only">
+        <div class="field">
+          <label for="remote">サーバーURL</label>
+          <input id="remote" name="remote" value="{{ form.remote }}" placeholder="https://">
+        </div>
+        <div class="field">
+          <label for="remote_kb">リモートの知識ベースID</label>
+          <input id="remote_kb" name="remote_kb" value="{{ form.remote_kb }}">
+          <p class="hint">省略すると上のIDと同じになります。</p>
+        </div>
+        <div class="field">
+          <label for="token_env">トークンの環境変数名</label>
+          <input id="token_env" name="token_env" value="{{ form.token_env }}" placeholder="FACTORY_TOKEN">
+          <p class="hint">トークンそのものではなく、それを入れた環境変数の名前です。</p>
+        </div>
+      </div>
+      <p class="hint local-only">埋め込みのプロバイダーとモデルは「埋込APIプロバイダー」で選べます（既定: GotoAI の {{ default_model }}）。</p>
+      <div class="actions">
+        <button type="submit">作成</button>
+      </div>
+    </form>
+    {% endif %}
+  </section>
+
+  <section id="topic-provider" class="section">
+    <h2>埋込APIプロバイダー</h2>
+    {% if kb and kb.kind == "remote" %}
+    <p class="empty">リモートの知識ベースでは、埋め込みはリモートのサーバーが行います。</p>
+    {% elif kb %}
+      {% if saved == "embedding" %}
+    <div class="notice"><p>埋め込みの設定を保存しました。</p></div>
+      {% endif %}
+      {% if embedding_error %}
+    <div class="notice notice-error">
+      <p>保存できませんでした。</p>
+      <p><code>{{ embedding_error.code }}</code>: {{ embedding_error.message }}</p>
+    </div>
+      {% endif %}
+    <form id="kb-embedding" method="post" action="/kbs/{{ kb.id }}/embedding#topic-provider" class="form">
+      {{ provider_fields("kb-embedding", choice, providers, provider_labels, locked=indexed) }}
+      {% if indexed %}
+      <p class="hint">索引があるため変更できません。別のモデルを使うには、新しい知識ベースを作ります。</p>
+      {% else %}
+      <div class="actions"><button type="submit">保存</button></div>
+      <p class="hint">最初の同期（索引の作成）までは変更できます。</p>
+      {% endif %}
+    </form>
+    {% else %}
+    <div class="local-only form">
+      {{ provider_fields("kb-new", choice, providers, provider_labels) }}
+      <p class="hint">「基本情報」の「作成」で一緒に設定されます。</p>
+    </div>
+    <p class="remote-only empty">リモートの知識ベースでは、埋め込みはリモートのサーバーが行います。</p>
+    {% endif %}
+  </section>
+
+  <section id="topic-chunk" class="section">
+    <h2>チャンク設定</h2>
+    {% if kb and kb.kind == "remote" %}
+    <p class="empty">リモートの知識ベースでは、チャンク分割はリモートのサーバーが行います。</p>
+    {% elif kb %}
+      {% if saved == "chunk" %}
+    <div class="notice"><p>チャンク設定を保存しました。</p></div>
+      {% endif %}
+      {% if chunk_error %}
+    <div class="notice notice-error">
+      <p>保存できませんでした。</p>
+      <p><code>{{ chunk_error.code }}</code>: {{ chunk_error.message }}</p>
+    </div>
+      {% endif %}
+    <form id="kb-chunk" method="post" action="/kbs/{{ kb.id }}/chunk#topic-chunk" class="form">
+      {{ chunk_fields("kb-chunk", choice, chunk_low, chunk_high, locked=indexed) }}
+      {% if indexed %}
+      <p class="hint">索引があるため変更できません。別のチャンク設定を使うには、新しい知識ベースを作ります。</p>
+      {% else %}
+      <div class="actions"><button type="submit">保存</button></div>
+      <p class="hint">最初の同期（索引の作成）までは変更できます。</p>
+      {% endif %}
+    </form>
+    {% else %}
+    <div class="local-only form">
+      {{ chunk_fields("kb-new", choice, chunk_low, chunk_high) }}
+      <p class="hint">「基本情報」の「作成」で一緒に設定されます。</p>
+    </div>
+    <p class="remote-only empty">リモートの知識ベースでは、チャンク分割はリモートのサーバーが行います。</p>
+    {% endif %}
+  </section>
+
+  <section id="topic-sources" class="section">
+    {% if kb and kb.kind == "remote" %}
+    <h2>データソース</h2>
+    <p class="empty">リモートの知識ベースでは、データソースはリモートのサーバーが管理します。</p>
+    {% elif kb and adding %}
+    <h2>データソースを追加</h2>
+    {% if source_error %}
+    <div class="notice notice-error">
+      <p>追加できませんでした。</p>
+      <p><code>{{ source_error.code }}</code>: {{ source_error.message }}</p>
+    </div>
+    {% endif %}
+    <form id="kb-source" method="post" action="/kbs/{{ kb.id }}/sources#topic-sources" class="form" novalidate>
+      <button type="submit" name="action" value="save" class="offscreen" tabindex="-1" aria-hidden="true">追加</button>
+      <div class="field">
+        <label for="source_id">ソースID</label>
+        <input id="source_id" name="source_id" value="{{ add.source_id }}" maxlength="64" autocomplete="off">
+        <p class="hint">英小文字・数字・「-」「_」で64文字まで。この知識ベースの中で一意です。</p>
+      </div>
+      <div class="field">
+        <label for="path">ソースフォルダ</label>
+        <div class="row">
+          <input id="path" name="path" value="{{ add.path }}" placeholder="/path/to/folder" autocomplete="off">
+          <button type="submit" name="action" value="open" class="secondary">開く</button>
+        </div>
+        <p class="hint">サーバー上のフォルダです。パスを入力するか、下の一覧から選びます。サブフォルダも含めます。</p>
+      </div>
+      <div class="browser">
+        <div class="browser-head">
+          <code>{{ folder.path }}</code>
+          <span class="browser-actions">
+            {% if folder.parent %}<button type="submit" name="browse" value="{{ folder.parent }}" class="secondary">↑ 上へ</button>{% endif %}
+            <button type="submit" name="pick" value="{{ folder.path }}" class="secondary">このフォルダを選択</button>
+          </span>
+        </div>
+        {% if folder.error %}<p class="error">{{ folder.error }}</p>{% endif %}
+        {% if folder.subfolders %}
+        <ul class="folders">
+          {% for name, full in folder.subfolders %}
+          <li><button type="submit" name="browse" value="{{ full }}" class="link">📁 {{ name }}</button></li>
+          {% endfor %}
+        </ul>
+        {% elif not folder.error %}
+        <p class="empty">サブフォルダはありません。</p>
+        {% endif %}
+      </div>
+      <div class="field">
+        <label for="attributes_dir">ソース属性フォルダ</label>
+        <input id="attributes_dir" value="{{ attributes.path }}" placeholder="ソースフォルダを選ぶと表示されます" readonly>
+        <p class="hint">ソースフォルダと同じ場所の「&lt;フォルダ名&gt;.attributes」に固定です。中の attributes.jsonl（と schema.json）を同期のたびに読み込みます。</p>
+        {{ attributes_status(attributes) }}
+      </div>
+      {{ type_checkboxes(file_types, add.types) }}
+      <div class="actions">
+        <button type="submit" name="action" value="save">追加</button>
+        <a href="/kbs/{{ kb.id }}#topic-sources">キャンセル</a>
+      </div>
+    </form>
+    {% elif kb and attributes_view %}
+    <div class="section-head">
+      <h2>データ属性を確認</h2>
+      <a href="/kbs/{{ kb.id }}#topic-sources">データソース一覧に戻る</a>
+    </div>
+    <p>ソース <code>{{ attributes_view.id }}</code>（<code>{{ attributes_view.root }}</code>）</p>
+    <div class="field">
+      <span class="label">ソース属性フォルダ</span>
+      <p><code>{{ attributes_view.attributes.path }}</code></p>
+      {{ attributes_status(attributes_view.attributes) }}
+    </div>
+    {% elif kb and source_edit %}
+    <h2>対応ファイル種類を編集</h2>
+    {% if source_error %}
+    <div class="notice notice-error">
+      <p>保存できませんでした。</p>
+      <p><code>{{ source_error.code }}</code>: {{ source_error.message }}</p>
+    </div>
+    {% endif %}
+    <p>ソース <code>{{ source_edit.id }}</code>（<code>{{ source_edit.root }}</code>）</p>
+    {% if source_edit.patterns %}
+    <p class="hint">現在のパターン: {{ source_edit.patterns }}。保存すると、選んだ種類のパターンに置き換わります。</p>
+    {% endif %}
+    <form method="post" action="/kbs/{{ kb.id }}/sources/{{ source_edit.id }}/types#topic-sources" class="form" novalidate>
+      {{ type_checkboxes(file_types, source_edit.types) }}
+      <div class="actions">
+        <button type="submit">保存</button>
+        <a href="/kbs/{{ kb.id }}#topic-sources">キャンセル</a>
+      </div>
+    </form>
+    {% elif kb %}
+    <div class="section-head">
+      <h2>データソース</h2>
+      <a class="button" href="/kbs/{{ kb.id }}?add=source#topic-sources">データソースを追加</a>
+    </div>
+    {% if added_source %}
+    <div class="notice">
+      <p>データソース <code>{{ added_source }}</code> を追加しました。</p>
+      {% for warning in added_warnings %}<p>{{ warning }}</p>{% endfor %}
+    </div>
+    {% endif %}
+    {% if updated_source %}
+    <div class="notice"><p>データソース <code>{{ updated_source }}</code> の対応ファイル種類を保存しました。</p></div>
+    {% endif %}
+    {% if removed_source %}
+    <div class="notice"><p>データソース <code>{{ removed_source }}</code> をリストから削除しました。</p></div>
+    {% endif %}
+    {% if list_error %}
+    <div class="notice notice-error"><p><code>{{ list_error.code }}</code>: {{ list_error.message }}</p></div>
+    {% endif %}
+    {% if sources %}
+    <table>
+      <thead><tr><th>ソースID</th><th>ソースフォルダ</th><th>対応ファイル種類</th><th></th></tr></thead>
+      <tbody>
+      {% for s in sources %}
+        <tr>
+          <td class="nowrap"><code>{{ s.id }}</code></td>
+          <td><code>{{ s.root }}</code>{% if not s.root_exists %}<div class="error">見つかりません</div>{% endif %}{% if not s.recursive %}<div class="detail">サブフォルダは含めない</div>{% endif %}</td>
+          <td>{{ source_types[s.id] }}</td>
+          <td>
+            <div class="row-actions">
+              {% if s.documents %}
+              <span class="detail nowrap">索引済み（{{ s.documents }} 文書）</span>
+              {% endif %}
+              {% if source_attributes[s.id] == "found" %}
+              <a class="button secondary" href="/kbs/{{ kb.id }}?view_attributes={{ s.id }}#topic-sources">データ属性を確認</a>
+              {% else %}
+              <button type="button" class="secondary" disabled title="属性フォルダ（attributes.jsonl）がありません">データ属性を確認</button>
+              {% endif %}
+              {% if not s.documents %}
+              <a class="button secondary" href="/kbs/{{ kb.id }}?edit_source={{ s.id }}#topic-sources">対応ファイル種類を編集</a>
+              <form method="post" action="/kbs/{{ kb.id }}/sources/{{ s.id }}/remove#topic-sources"><button type="submit" class="secondary">リストから削除</button></form>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="empty">データソースはまだありません。</p>
+    {% endif %}
+    {% else %}
+    <h2>データソース</h2>
+    <p class="empty">データソースは「作成」の後に、この知識ベースのページで追加できます。</p>
+    {% endif %}
+  </section>
+
+  <section id="topic-index" class="section">
+    <h2>インデックス</h2>
+    {% if kb and kb.kind == "remote" %}
+    <p class="empty">リモートの知識ベースでは、索引はリモートのサーバーが作ります。</p>
+    {% elif kb %}
+    {% if index_error %}
+    <div class="notice notice-error">
+      <p>開始できませんでした。</p>
+      <p><code>{{ index_error.code }}</code>: {{ index_error.message }}</p>
+    </div>
+    {% endif %}
+    <div class="index-actions">
+      <form method="post" action="/kbs/{{ kb.id }}/index/build#topic-index"{% if indexed %} data-confirm="索引を一から作り直します。すべてのファイルを読み直し、すべてのチャンクを埋め込み直すため、埋め込みの費用が全量かかります。新しい索引ができあがるまで、今の索引で検索できます。よろしいですか？"{% endif %}>
+        <button type="submit"{% if job or other_holder %} disabled{% endif %}>新規・再作成</button>
+      </form>
+      <form method="post" action="/kbs/{{ kb.id }}/index/update#topic-index">
+        <button type="submit" class="secondary"{% if job or other_holder %} disabled{% endif %}>更新</button>
+      </form>
+    </div>
+    <ul class="hint index-help">
+      <li><b>新規・再作成</b>: 索引がなければ作ります。あれば一から作り直します。すべてのファイルを読み直し、すべてのチャンクを埋め込み直して（前回のベクトルは使いません）、できあがったら入れ替えます（その間も今の索引で検索できます）。</li>
+      <li><b>更新</b>: 追加・変更されたファイルを反映し、消えたファイルや対象外になったファイルを索引から取り除きます。フォルダを最後まで読めなかったソースでは、取り除きません。</li>
+    </ul>
+    {% if other_holder %}
+    <div class="notice"><p>別のプロセスが実行中です: {{ other_holder.command or "コマンド" }}{% if other_holder.pid %}（pid {{ other_holder.pid }}）{% endif %}。終わってから操作してください。</p></div>
+    {% endif %}
+    <h3>タスク履歴</h3>
+    <table class="tasks">
+      <thead><tr><th>種類</th><th>開始（JST）</th><th>処理時間</th><th>終了（JST）</th><th class="num">処理チャンク数</th><th class="num">概算トークン数</th><th>状態</th></tr></thead>
+      <tbody>
+      {% if job and history.page == 1 %}
+        <tr class="running" data-job-status="/kbs/{{ kb.id }}/index/status">
+          <td class="nowrap"><span class="spinner" aria-hidden="true"></span>{{ job.kind }}</td>
+          <td class="nowrap">{{ job.started }}</td>
+          <td data-field="duration">{{ job.duration }}</td>
+          <td>—</td>
+          <td class="num" data-field="chunks">{{ job.chunks }}</td>
+          <td class="num" data-field="tokens">{{ job.tokens }}</td>
+          <td>
+            <div>実行中</div>
+            <progress data-field="bar" max="100"{% if job.percent is not none %} value="{{ job.percent }}"{% endif %}></progress>
+            <div class="detail" data-field="status">{{ job.status }}</div>
+            {% if not job.stopping %}
+            <div class="task-buttons">
+              {% if job.pausing %}
+              <form method="post" action="/kbs/{{ kb.id }}/index/resume#topic-index"><button type="submit" class="secondary small">再開</button></form>
+              {% else %}
+              <form method="post" action="/kbs/{{ kb.id }}/index/pause#topic-index"><button type="submit" class="secondary small">一時停止</button></form>
+              {% endif %}
+              <form method="post" action="/kbs/{{ kb.id }}/index/cancel#topic-index" data-confirm="タスクを中止しますか？処理中の文書が終わるか取り消されてから止まり、次の実行で続きから再開します。">
+                <button type="submit" class="secondary small">中止</button>
+              </form>
+            </div>
+            {% endif %}
+          </td>
+        </tr>
+      {% endif %}
+      {% for run in history.rows %}
+        <tr>
+          <td class="nowrap">{{ run.kind }}</td>
+          <td class="nowrap">{{ run.started }}</td>
+          <td class="nowrap">{{ run.duration }}{% if run.paused %}<div class="detail">一時停止 {{ run.paused }}</div>{% endif %}</td>
+          <td class="nowrap">{{ run.finished }}</td>
+          <td class="num">{{ run.chunks }}</td>
+          <td class="num">{{ run.tokens }}</td>
+          <td><span class="nowrap state state-{{ {"成功": "ok", "失敗": "failed", "キャンセル": "cancelled"}[run.state] }}">{{ run.state }}</span>{% if run.detail %}<div class="detail">{{ run.detail }}</div>{% endif %}</td>
+        </tr>
+      {% endfor %}
+      {% if not job and not history.total %}
+        <tr><td colspan="7" class="empty">まだタスクはありません。</td></tr>
+      {% endif %}
+      </tbody>
+    </table>
+    {% if history.total %}
+    <div class="pager">
+      <span>全 {{ history.total }} 件中 {{ history.first }}〜{{ history.last }} 件</span>
+      <span class="pager-pages">
+        {% if history.page > 1 %}<a href="?page={{ history.page - 1 }}&amp;size={{ history.size }}#topic-index">« 前へ</a>{% else %}<span class="muted">« 前へ</span>{% endif %}
+        <span>{{ history.page }} / {{ history.pages }} ページ</span>
+        {% if history.page < history.pages %}<a href="?page={{ history.page + 1 }}&amp;size={{ history.size }}#topic-index">次へ »</a>{% else %}<span class="muted">次へ »</span>{% endif %}
+      </span>
+      <span class="pager-size">表示件数:
+        {% for n in history.sizes %}{% if n == history.size %}<b>{{ n }}</b>{% else %}<a href="?page=1&amp;size={{ n }}#topic-index">{{ n }}</a>{% endif %}{% if not loop.last %} / {% endif %}{% endfor %}
+      </span>
+    </div>
+    {% endif %}
+    {% else %}
+    <p class="empty">索引は「作成」の後に、この知識ベースのページで作ります。</p>
+    {% endif %}
+  </section>
+
+  <section id="topic-schedule" class="section">
+    <h2>スケジュール</h2>
+    <p class="empty">準備中です。</p>
+  </section>
+
+</div>
+{% endblock %}

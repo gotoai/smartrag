@@ -39,6 +39,7 @@ from smartrag.kb.models import (
     SourceList,
     SourceRemoved,
     SourceTestReport,
+    SourceUpdated,
     SourceView,
 )
 from smartrag.kb.uris import location_to_uri, path_to_uri, uri_to_path
@@ -321,7 +322,55 @@ def list_sources(home: Home, kb_id: str) -> SourceList:
     config = _local(home, kb_id)
     views = [_view(s) for s in config.sources]
     views.append(_sink_view(home, config))
+    counts = _document_counts(home.kb_dir(kb_id) / INDEX_FILE)
+    if counts is not None:
+        for view in views:
+            view.documents = counts.get(view.id, 0)
     return SourceList(kb=kb_id, sources=views, builtin_exclude=list(BUILTIN_EXCLUDE))
+
+
+def _document_counts(index_path: Path) -> dict[str, int] | None:
+    """Documents per source in the index, or None when there is no index yet."""
+    if not index_path.is_file():
+        return None
+    from smartrag.index import SqliteIndex
+
+    store = SqliteIndex.open(index_path, readonly=True)
+    try:
+        return store.document_counts()
+    finally:
+        store.close()
+
+
+# --- source set --------------------------------------------------------------------
+
+
+def update_source(home: Home, kb_id: str, source_id: str, *, include: list[str] | None = None,
+                  exclude: list[str] | None = None,
+                  recursive: bool | None = None) -> SourceUpdated:
+    """Change a source's patterns or recursion; a setting left out stays. The next sync
+    adds the files that now match and removes the documents of those that no longer do."""
+    if source_id == SINK_ID:
+        raise InvalidRequest("the sink takes every file copied into it; it has no patterns")
+    if include is not None:
+        _validate_patterns(include, "--include")
+    if exclude is not None:
+        _validate_patterns(exclude, "--exclude")
+    _find(_local(home, kb_id), source_id)
+    with kb_lock(home.kb_dir(kb_id), "source set"):
+        document = home.document(kb_id)
+        current = _find(_require_local(document.model), source_id)
+        given = {"include": include, "exclude": exclude, "recursive": recursive}
+        updates = {name: value for name, value in given.items() if value is not None}
+        try:
+            source = SourceConfig(**{**current.model_dump(), **updates})
+        except ValidationError as exc:
+            raise InvalidRequest(describe_validation_error(exc)) from exc
+        changed = [name for name in updates if getattr(source, name) != getattr(current, name)]
+        if changed:
+            document.set_source(source)
+            document.save()
+    return SourceUpdated(kb=kb_id, source=_view(source), changed=changed)
 
 
 # --- source add --------------------------------------------------------------------

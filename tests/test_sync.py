@@ -310,3 +310,107 @@ def test_a_new_pipeline_version_never_reads_stale_text(home, tmp_path, monkeypat
     chunk_id = db.execute("SELECT chunk_id FROM chunks").fetchone()[0]
     read = read_chunk(home, "legal", chunk_id)
     assert read.chunks[0].text == "brand new wording, longer than before"
+
+
+def test_the_gate_pauses_between_documents_and_is_not_work(tmp_path):
+    import time as _time
+
+    from smartrag.kb import Home, add_source
+    from smartrag.kb.sync import sync_kb
+    from tests.test_search_read import CharEmbedder
+
+    home = Home(tmp_path / "home")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    for n in range(3):
+        (docs / f"d{n}.md").write_text(f"# D{n}\n\n本文{n}\n", encoding="utf-8")
+    home.new("k")
+    add_source(home, "k", "docs", str(docs))
+    calls, events = [], []
+    report = sync_kb(home, "k", embedder=CharEmbedder(), progress=events.append,
+                     gate=lambda: (calls.append(1), _time.sleep(0.3)))
+    assert len(calls) == 3 and report.paused_ms >= 850
+    documents = [e for e in events if e["event"] == "document"]
+    assert documents[-1]["run_chunks_embedded"] == report.chunks_embedded
+    assert documents[-1]["run_tokens_estimated"] == report.tokens_estimated
+
+
+def test_embedding_parallelism_comes_from_option_variable_then_config(tmp_path, monkeypatch):
+    from smartrag.errors import InvalidRequest
+    from smartrag.kb import Home, add_source
+    from smartrag.kb.sync import embedding_parallelism_setting, sync_kb
+
+    home = Home(tmp_path / "home")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("# A\n\ntext\n", encoding="utf-8")
+    home.new("k")
+    add_source(home, "k", "docs", str(docs))
+    path = home.kb_dir("k") / "config.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("parallelism: 1", "parallelism: 3"),
+                    encoding="utf-8")
+    config = home.load("k")
+    monkeypatch.delenv("SMARTRAG_EMBEDDING_PARALLELISM", raising=False)
+    assert embedding_parallelism_setting(None, config) == 3
+    monkeypatch.setenv("SMARTRAG_EMBEDDING_PARALLELISM", " 4 ")
+    assert embedding_parallelism_setting(None, config) == 4
+    assert embedding_parallelism_setting(2, config) == 2
+    assert sync_kb(home, "k", dry_run=True).embedding_parallelism == 4
+    monkeypatch.setenv("SMARTRAG_EMBEDDING_PARALLELISM", "")
+    assert embedding_parallelism_setting(None, config) == 3
+    for bad in ("0", "-1", "two", "1.5", "5", "400"):
+        monkeypatch.setenv("SMARTRAG_EMBEDDING_PARALLELISM", bad)
+        with pytest.raises(InvalidRequest, match="SMARTRAG_EMBEDDING_PARALLELISM"):
+            sync_kb(home, "k", dry_run=True)
+
+
+def test_embedding_parallelism_from_an_env_file(tmp_path, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from smartrag.cli.main import app
+
+    for name in ("SMARTRAG_EMBEDDING_PARALLELISM", "SMARTRAG_HOME"):
+        monkeypatch.delenv(name, raising=False)  # restored after the test; --env sets them
+    home = tmp_path / "home"
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("# A\n\ntext\n", encoding="utf-8")
+    env = tmp_path / "test.env"
+    env.write_text(f"SMARTRAG_HOME={home}\nSMARTRAG_EMBEDDING_PARALLELISM=4\n", encoding="utf-8")
+    runner = CliRunner()
+    run = ["run", "--env", str(env), "--format", "json"]
+    assert runner.invoke(app, [*run, "kb", "new", "--kb", "k"]).exit_code == 0
+    assert runner.invoke(app, [*run, "source", "add", "--kb", "k", "--source", "d",
+                               str(docs)]).exit_code == 0
+    result = runner.invoke(app, [*run, "kb", "sync", "--kb", "k", "--dry-run"])
+    assert json.loads(result.stdout.splitlines()[-1])["embedding_parallelism"] == 4
+    result = runner.invoke(app, [*run, "kb", "sync", "--kb", "k", "--dry-run",
+                                 "--embedding-parallelism", "2"])
+    assert json.loads(result.stdout.splitlines()[-1])["embedding_parallelism"] == 2
+
+
+def test_embedding_parallelism_is_at_most_four_everywhere(tmp_path):
+    from typer.testing import CliRunner
+
+    from smartrag.cli.main import app
+    from smartrag.errors import InvalidRequest
+    from smartrag.kb import Home
+    from smartrag.kb.config import MAX_EMBEDDING_PARALLELISM
+    from smartrag.kb.sync import sync_kb
+
+    assert MAX_EMBEDDING_PARALLELISM == 4
+    home = Home(tmp_path / "home")
+    home.new("k")
+    with pytest.raises(InvalidRequest, match="from 1 to 4"):
+        sync_kb(home, "k", dry_run=True, embedding_parallelism=5)
+    assert sync_kb(home, "k", dry_run=True, embedding_parallelism=4).embedding_parallelism == 4
+    result = CliRunner().invoke(app, ["run", "--home", str(home.root), "kb", "sync", "--kb", "k",
+                                      "--dry-run", "--embedding-parallelism", "5"])
+    assert result.exit_code == 2
+    path = home.kb_dir("k") / "config.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace("parallelism: 1", "parallelism: 5"),
+                    encoding="utf-8")
+    listed = home.list().kbs[0]
+    assert listed.status == "config_error" and "parallelism" in listed.error

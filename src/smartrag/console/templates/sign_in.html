@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}ログイン{% endblock %}
+{% block solo %}
+<form method="post" action="/sign-in" class="sign-in">
+  <label for="token">トークン</label>
+  <div class="row">
+    <input id="token" name="token" type="password" autocomplete="off" required autofocus>
+    <button type="submit">ログイン</button>
+  </div>
+  {% if failed %}
+  <p class="error">トークンが正しくありません。</p>
+  {% endif %}
+</form>
+<div class="sign-in-help">
+  <p><code>smartrag serve</code> の起動時に表示されたアドレス（<code>?token=…</code> 付き）を開くか、トークンを入力してください。</p>
+  <p>トークンは環境変数 <code>SMARTRAG_CONSOLE_TOKEN</code> の値です。未設定の場合は <code>serve</code> が起動のたびに生成し、表示します。</p>
+</div>
+{% endblock %}

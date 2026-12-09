@@ -11,7 +11,9 @@ ids are above every existing one, go to the last partition. Chunks are never upd
 deleted and inserted with their vectors, so a partition's content is fixed by its rows' ids
 and text hashes; its signature is computed from those alone (read from an index, without
 touching a vector), and a partition is rebuilt only when its signature changes. A partition
-under half full is merged with a neighbour when the two fit in one.
+under half full is merged with a neighbour when the two fit in one. The signature also names
+the index file (its `index_id`): a rebuilt index can hold the same ids and texts with other
+vectors (`kb reindex --rebuild --from-scratch`), and must not be served the old files.
 
 `parts.json` lists the partitions with the vector space and the index generation they were
 checked at. A search whose generation matches uses the files as they are; otherwise it
@@ -174,12 +176,14 @@ def _layout(ids: np.ndarray, previous: list[int]) -> list[int]:
     return layout
 
 
-def _partitions(ids: np.ndarray, mix: np.ndarray, starts: list[int]) -> list[Partition]:
+def _partitions(ids: np.ndarray, mix: np.ndarray, starts: list[int],
+                index_id: str = "") -> list[Partition]:
     bounds = np.searchsorted(ids, np.asarray(starts, dtype=np.int64)).tolist() + [ids.size]
     parts = []
+    suffix = f"-{index_id}" if index_id else ""
     for start, lo, hi in zip(starts, bounds, bounds[1:], strict=False):
         total = int(np.sum(mix[lo:hi], dtype=np.uint64)) if hi > lo else 0
-        parts.append(Partition(start, hi - lo, f"{hi - lo:x}-{total:016x}"))
+        parts.append(Partition(start, hi - lo, f"{hi - lo:x}-{total:016x}{suffix}"))
     return parts
 
 
@@ -269,7 +273,7 @@ def _refresh(store: SqliteIndex, cache_dir: Path, space: str, prune: bool) -> Ve
         if previous and previous.get("space") == space else []
     generation = store.generation()
     ids, mix = _signatures(store)
-    parts = _partitions(ids, mix, _layout(ids, starts))
+    parts = _partitions(ids, mix, _layout(ids, starts), store.meta("index_id") or "")
     try:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         writable = True

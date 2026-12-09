@@ -101,8 +101,11 @@ class ModelEntry(_Strict):
 class ProviderEntry(_Strict):
     title: str
     base_url: str | None = None
-    """Fixed by the catalog. Absent for a provider reached per deployment."""
+    """Set by the catalog. Absent for a provider reached per deployment."""
     base_url_env: str | None = None
+    url_override: bool = False
+    """A kb may set its own `base_url` instead of the catalog's: another deployment of the
+    same service."""
     api_key_env: str | None = None
     key_required: bool = False
     """A cloud API: without a key, fail before sending anything. A self-hosted endpoint
@@ -121,7 +124,8 @@ class ProviderEntry(_Strict):
 
     @property
     def fixed_url(self) -> bool:
-        return self.base_url is not None
+        """The catalog's URL, which no kb may change (a key cannot be sent elsewhere)."""
+        return self.base_url is not None and not self.url_override
 
 
 @lru_cache(maxsize=1)
@@ -151,8 +155,9 @@ class ModelInfo(BaseModel):
 class ProviderInfo(BaseModel):
     provider_id: str
     title: str
-    base_url: str | None = Field(description="Fixed by the catalog; None when per deployment.")
+    base_url: str | None = Field(description="Set by the catalog; None when per deployment.")
     base_url_env: str | None
+    url_override: bool = Field(description="A kb may set its own base_url.")
     api_key_env: str | None
     data_terms: str
     models: list[ModelInfo]
@@ -173,6 +178,7 @@ def provider_list() -> ProviderList:
             price_per_mtok_usd=model.price) for model_id, model in entry.models.items()]
         providers.append(ProviderInfo(
             provider_id=provider_id, title=entry.title, base_url=entry.base_url,
-            base_url_env=entry.base_url_env, api_key_env=entry.api_key_env,
+            base_url_env=entry.base_url_env, url_override=entry.url_override,
+            api_key_env=entry.api_key_env,
             data_terms=entry.data_terms, models=models))
     return ProviderList(providers=providers)

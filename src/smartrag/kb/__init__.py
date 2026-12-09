@@ -5,13 +5,20 @@ call these functions and render the models they return.
 """
 
 from smartrag.kb.home import Home, resolve_home
-from smartrag.kb.sources import add_source, list_sources, remove_source, test_source
+from smartrag.kb.sources import (
+    add_source,
+    list_sources,
+    remove_source,
+    test_source,
+    update_source,
+)
 
 __all__ = [
-           "Home",
-           "add_source",
-           "list_sources",
-           "remove_source",
-           "resolve_home",
-           "test_source",
+    "Home",
+    "add_source",
+    "list_sources",
+    "remove_source",
+    "resolve_home",
+    "test_source",
+    "update_source",
 ]

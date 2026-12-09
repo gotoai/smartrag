@@ -26,6 +26,7 @@ and the next sync fills the new ones from the sources' attributes folders.
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from array import array
 from collections.abc import Iterable, Sequence
@@ -248,6 +249,11 @@ class SqliteIndex:
             if index.meta("schema_version") is None:
                 index.set_meta("schema_version", str(INDEX_SCHEMA_VERSION))
                 connection.commit()
+            if index.meta("index_id") is None:
+                # This index file's identity: a rebuilt index has another, so nothing
+                # derived from the old file (the vector cache) is taken for its own.
+                index.set_meta("index_id", secrets.token_hex(8))
+                connection.commit()
             return index
         return cls(connection, path)
 
@@ -297,6 +303,11 @@ class SqliteIndex:
             args = (source_id,)
         return {(row["source_id"], row["rel_path"]): DocumentRow(**dict(row))
                 for row in self.db.execute(sql, args)}
+
+    def document_counts(self) -> dict[str, int]:
+        """Documents per source id, for the sources that have any."""
+        return {row[0]: row[1] for row in self.db.execute(
+            "SELECT source_id, COUNT(*) FROM documents GROUP BY source_id")}
 
     def source_ids(self) -> set[str]:
         return {row[0] for row in self.db.execute("SELECT DISTINCT source_id FROM documents")}

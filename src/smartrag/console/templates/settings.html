@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}設定情報{% endblock %}
+{% block view %}
+<div class="view-head"><h1>設定情報</h1></div>
+<table>
+  <thead><tr><th>項目</th><th>値</th></tr></thead>
+  <tbody>
+    <tr>
+      <td class="nowrap">知識ベースホームディレクトリ</td>
+      <td><code>{{ home }}</code>{% if not home_exists %}<div class="detail">まだありません（最初の知識ベースを作成すると作られます）</div>{% endif %}</td>
+    </tr>
+  </tbody>
+</table>
+{% endblock %}

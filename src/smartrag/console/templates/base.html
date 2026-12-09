@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Smart RAG{% endblock %} · Smart RAG</title>
+<link rel="stylesheet" href="/static/console.css">
+<script src="/static/console.js" defer></script>
+</head>
+<body>
+<header class="titlebar">
+  {% if standalone %}
+  <span class="brand">Smart RAG <span class="version">{{ version }}</span></span>
+  {% else %}
+  <a class="brand" href="/">Smart RAG <span class="version">{{ version }}</span></a>
+  {% endif %}
+  {% if signed_in %}
+  <form method="post" action="/sign-out"><button class="plain" type="submit">ログアウト</button></form>
+  {% endif %}
+</header>
+{% if signed_in %}
+<div class="frame">
+  <nav class="topics" aria-label="トピック">
+{% block topics %}
+    {% for key, href, label in topics %}
+    <a href="{{ href }}"{% if key == active %} class="active" aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+{% endblock %}
+  </nav>
+  <main class="view">
+{% block view %}{% endblock %}
+  </main>
+</div>
+{% else %}
+<main class="solo">
+{% block solo %}{% endblock %}
+</main>
+{% endif %}
+</body>
+</html>

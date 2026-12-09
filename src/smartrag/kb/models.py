@@ -31,6 +31,25 @@ class KbList(BaseModel):
     kbs: list[KbSummary]
 
 
+class EndpointSettings(BaseModel):
+    """What a kb may set about its provider beyond the provider and the model. A custom
+    endpoint needs `dimensions` and `max_input_tokens`; `base_url` applies to GotoAI and
+    custom; `api_key` is a `${VAR}` reference, never the key."""
+
+    base_url: str | None = None
+    api_key: str | None = None
+    dimensions: int | None = None
+    max_input_tokens: int | None = None
+
+
+class ChunkSettings(BaseModel):
+    """Chunk sizes a kb sets, in tokens; one left out keeps its current or default value."""
+
+    target_tokens: int | None = None
+    max_tokens: int | None = None
+    min_tokens: int | None = None
+
+
 class KbCreated(BaseModel):
     kb: str
     kind: KbKind
@@ -102,6 +121,7 @@ class KbStatus(BaseModel):
 class KbUpdated(BaseModel):
     kb: str
     changed: list[str] = Field(description="The settings that changed; empty if none did.")
+    title: str
     description: str
     notes: list[str] = Field(default_factory=list)
 
@@ -124,6 +144,9 @@ class SourceView(BaseModel):
     recursive: bool = True
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
+    documents: int | None = Field(
+        default=None, description="Its documents in the index; None when the kb has no "
+                                  "index yet.")
 
 
 class SourceList(BaseModel):
@@ -136,6 +159,12 @@ class SourceAdded(BaseModel):
     kb: str
     source: SourceView
     warnings: list[str] = Field(default_factory=list)
+
+
+class SourceUpdated(BaseModel):
+    kb: str
+    source: SourceView
+    changed: list[str] = Field(description="The settings that changed; empty if none did.")
 
 
 class SourceRemoved(BaseModel):
@@ -272,8 +301,14 @@ class SyncReport(BaseModel):
     tokens_embedded_estimated: int = 0
     """The part of `tokens_embedded` that Smart RAG estimated."""
     timings_ms: dict[str, int] = Field(default_factory=dict)
+    paused_ms: int = 0
+    """Time the run spent paused between documents; `took_ms` leaves it out."""
     issues: list[SyncIssue] = Field(default_factory=list)
     issues_total: int = 0
     interrupted: bool = False
     error: str | None = None
+    created_index: bool = False
+    """The run created the kb's index: its first sync."""
+    from_scratch: bool = False
+    """A rebuild that reused no vectors and continued no stopped rebuild."""
     report_path: str | None = None

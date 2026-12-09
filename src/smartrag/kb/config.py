@@ -104,6 +104,11 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+MAX_EMBEDDING_PARALLELISM = 4
+"""The most embedding requests a run may keep in flight, whatever sets it: each is a worker
+process of its own (about 60 MB), and an embedding endpoint gains little from more."""
+
+
 class PrefixConfig(_Strict):
     """A custom endpoint's query and document templates, each with `{text}`."""
 
@@ -122,8 +127,8 @@ class EmbeddingConfig(_Strict):
     """The model as the provider names it, sent as `model` in each request."""
     base_url: str | None = None
     """`gotoai` and `custom` only: the endpoint's base (`…/v1`) or its full
-    `…/v1/embeddings` URL. Defaults to the provider's variable, e.g.
-    `${GOTOAI_EMBED_BASE_URL}`; every other provider's URL is fixed by the catalog."""
+    `…/v1/embeddings` URL. `gotoai` defaults to GotoAI's endpoint, `custom` to
+    `${SMARTRAG_EMBED_BASE_URL}`; every other provider's URL is fixed by the catalog."""
     api_key: str | None = None
     """A `${VAR}` reference. Defaults to the provider's usual variable, e.g.
     `${OPENAI_API_KEY}`. Leave the variable unset or empty for an endpoint without
@@ -132,11 +137,11 @@ class EmbeddingConfig(_Strict):
     """Shorter vectors, for a model that allows them. Required for `custom`."""
     batch_size: int = Field(default=32, ge=1, le=2048)
     """Texts per request, within the provider's per-request limit."""
-    parallelism: int = Field(default=1, ge=1)
+    parallelism: int = Field(default=1, ge=1, le=MAX_EMBEDDING_PARALLELISM)
     """The most embedding requests `sync` keeps in flight at once, each in its own worker
-    process. 1 sends them one at a time, with no worker processes. A remote endpoint,
-    where each request waits for a network round trip, indexes faster with more.
-    `--embedding-parallelism` overrides it for one run."""
+    process, at most `MAX_EMBEDDING_PARALLELISM`. 1 sends them one at a time, with no
+    worker processes. A remote endpoint, where each request waits for a network round
+    trip, indexes faster with more. `--embedding-parallelism` overrides it for one run."""
 
     # --- `custom` only: what the catalog states for every other provider ------------
     model_canonical_name: str | None = None
@@ -163,12 +168,17 @@ class EmbeddingConfig(_Strict):
         return self
 
 
+CHUNK_TOKENS_LOW = 50
+CHUNK_TOKENS_HIGH = 8000
+"""The range of each chunk size (`target_tokens`, `max_tokens`, `min_tokens`)."""
+
+
 class ChunkConfig(_Strict):
     """Chunking budget, counted in the embedding model's own tokenizer."""
 
-    target_tokens: int = Field(default=500, ge=16, le=8192)
-    max_tokens: int = Field(default=768, ge=16, le=8192)
-    min_tokens: int = Field(default=80, ge=1, le=8192)
+    target_tokens: int = Field(default=500, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
+    max_tokens: int = Field(default=768, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
+    min_tokens: int = Field(default=80, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
     overlap: int = Field(default=0, ge=0)
     max_opath_info_ratio: float = Field(default=0.5, ge=0, le=1)
     """The most of `max_tokens` the embedded OPath (heading path) may take."""
@@ -180,8 +190,12 @@ class ChunkConfig(_Strict):
 
     @model_validator(mode="after")
     def _ordered(self) -> ChunkConfig:
-        if not self.min_tokens <= self.target_tokens <= self.max_tokens:
-            raise ValueError("chunk sizes must satisfy min_tokens <= target_tokens <= max_tokens")
+        if self.max_tokens < self.target_tokens:
+            raise ValueError(f"chunk.max_tokens {self.max_tokens} cannot be less than "
+                             f"chunk.target_tokens {self.target_tokens}")
+        if self.min_tokens > self.target_tokens:
+            raise ValueError(f"chunk.min_tokens {self.min_tokens} cannot be greater than "
+                             f"chunk.target_tokens {self.target_tokens}")
         if self.overlap >= self.min_tokens:
             raise ValueError("chunk.overlap must be smaller than chunk.min_tokens")
         return self
@@ -517,6 +531,20 @@ class ConfigDocument:
         sources.append(_source_map(source))
         self._revalidate()
 
+    def set_source(self, source: SourceConfig) -> None:
+        """Replace the source with the same id, where it stands in the list."""
+        sources = self.data.get("sources")
+        if isinstance(sources, CommentedSeq):
+            for index, item in enumerate(sources):
+                if isinstance(item, dict) and item.get("id") == source.id:
+                    sources[index] = _source_map(source)
+                    break
+        self._revalidate()
+
+    def set_title(self, text: str) -> None:
+        self.data["title"] = text
+        self._revalidate()
+
     def set_description(self, text: str) -> None:
         value = LiteralScalarString(text) if "\n" in text else text
         if "description" in self.data:
@@ -525,6 +553,15 @@ class ConfigDocument:
             keys = list(self.data)
             at = keys.index("title") + 1 if "title" in keys else len(keys)
             self.data.insert(at, "description", value)
+        self._revalidate()
+
+    def set_embedding(self, embedding: EmbeddingConfig, chunk: ChunkConfig | None = None) -> None:
+        """Replace the embedding section, and the chunk section with it when given: the
+        two are checked together, since the largest chunk must fit the model."""
+        self.data["embedding"] = CommentedMap(embedding.model_dump(mode="json",
+                                                                   exclude_none=True))
+        if chunk is not None:
+            self.data["chunk"] = CommentedMap(chunk.model_dump(mode="json"))
         self._revalidate()
 
     def add_table(self, entry: TableEntryConfig) -> None:
