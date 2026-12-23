@@ -77,7 +77,7 @@ def test_run_reads_the_file_before_anything_else(tmp_path, clean):
     path = _write(tmp_path, f"SMARTRAG_HOME={home}\nGOTOAI_EMBED_API_KEY=k\n")
     result = runner.invoke(app, ["run", "--env", str(path), "kb", "new", "--kb", "legal"])
     assert result.exit_code == 0, result.output
-    assert (home / "legal" / "config.yaml").is_file()
+    assert (home / "0" / "legal" / "config.yaml").is_file()
     status = runner.invoke(app, ["run", "--env", str(path), "--format", "json",
                                  "kb", "status", "--kb", "legal"])
     assert '"missing": []' in status.stdout
@@ -114,3 +114,13 @@ def test_mcp_starts_without_a_bad_file_and_reads_a_good_one(tmp_path, clean, mon
     result = runner.invoke(app, ["mcp", "--env", str(good)])
     assert result.exit_code == 0
     assert started[-1][0] == tmp_path / "home"
+
+
+def test_mcp_serves_one_project(tmp_path, clean, monkeypatch):
+    started = []
+    monkeypatch.setattr("smartrag.mcp.run_stdio",
+                        lambda home, allow: started.append(home.project))
+    assert runner.invoke(app, ["mcp", "--home", str(tmp_path)]).exit_code == 0
+    assert runner.invoke(app, ["mcp", "--home", str(tmp_path), "--project", "7"]).exit_code == 0
+    assert started == [0, 7]
+    assert runner.invoke(app, ["mcp", "--project=-1"]).exit_code == 2

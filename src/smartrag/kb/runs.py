@@ -1,4 +1,4 @@
-"""A kb's run history: one row per `sync`, `reindex` or `ingest`, in `<kb>/history.db`.
+"""A kb's run history: one row per `sync` or `reindex`, in `<kb>/history.db`.
 
 Every run that writes a report (`<kb>/runs/<stamp>-<operation>.json`, the full record)
 also adds a row here, whoever started it, so the history can be listed and paged without

@@ -168,11 +168,6 @@ def test_the_folder_is_never_indexed_as_documents(agent_home, tmp_path):
     assert paths and not any(".attributes" in p for p in paths)
 
 
-def test_the_sink_has_no_attributes(agent_home, docs):
-    publish(docs, ROWS)
-    assert [a.source for a in _sync(agent_home).attributes] == ["docs"]
-
-
 # --- errors: skip the bad part ------------------------------------------------------
 
 

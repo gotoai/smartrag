@@ -48,7 +48,7 @@ def docs(tmp_path):
 
 
 def _store(home):
-    return SqliteIndex.open(home.root / "legal" / "index.db", readonly=True)
+    return SqliteIndex.open(home.project_dir / "legal" / "index.db", readonly=True)
 
 
 def test_first_sync_indexes_and_records_skips(home, docs):
@@ -163,12 +163,12 @@ def test_dry_run_writes_nothing(home, docs):
     add_source(home, "legal", "docs", str(docs))
     report = sync_kb(home, "legal", dry_run=True)
     assert report.dry_run and report.counts.added == 2 and report.tokens_estimated > 0
-    assert not (home.root / "legal" / "index.db").exists()
-    assert list((home.root / "legal" / "runs").iterdir()) == []
+    assert not (home.project_dir / "legal" / "index.db").exists()
+    assert list((home.project_dir / "legal" / "runs").iterdir()) == []
 
 
 def _switch_model(home, kb, old, new):
-    path = home.root / kb / "config.yaml"
+    path = home.project_dir / kb / "config.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
 
 
@@ -190,7 +190,7 @@ def test_a_profile_in_the_same_vector_space_keeps_every_vector(home, docs):
     assert second.vector_space == first.vector_space
     assert second.counts.updated == 2 and embedder.calls == []
     assert second.chunks_reused == first.chunks_written
-    store = SqliteIndex.open(home.root / "multi" / "index.db", readonly=True)
+    store = SqliteIndex.open(home.project_dir / "multi" / "index.db", readonly=True)
     assert store.meta("model_profile_id") == "harrier-oss-v1-0.6b@8k"
     store.close()
 
@@ -242,7 +242,7 @@ def test_removing_a_source_removes_its_documents(home, docs):
     sync_kb(home, "legal", embedder=FakeEmbedder())
     removed = remove_source(home, "legal", "docs")
     assert removed.documents_removed == 3
-    db = sqlite3.connect(home.root / "legal" / "index.db")
+    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     assert db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM contents").fetchone()[0] == 0
 
@@ -263,7 +263,7 @@ def test_keyword_search_over_the_index(home, docs):
 
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
-    db = sqlite3.connect(home.root / "legal" / "index.db")
+    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     hits = db.execute("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?",
                       (fts_query("年休"),)).fetchall()
     assert hits
@@ -277,7 +277,7 @@ def test_cli_dry_run_json_lines_and_exit_codes(home, docs, monkeypatch):
                                       "kb", "sync", "--kb", "legal", "--dry-run"])
     lines = [json.loads(line) for line in result.stdout.splitlines()]
     assert lines[0]["event"] == "source"
-    # every source (the sink included) is listed before the plan gives the total
+    # every source is listed before the plan gives the total
     sources = [e for e in lines if e.get("event") == "source"]
     assert lines[len(sources)] == {"event": "plan", "files": sum(e["files"] for e in sources)}
     assert any(e.get("event") == "document" for e in lines)
@@ -306,7 +306,7 @@ def test_a_new_pipeline_version_never_reads_stale_text(home, tmp_path, monkeypat
     report = sync_kb(home, "legal", embedder=FakeEmbedder())
     assert report.counts.updated == 1
 
-    db = sqlite3.connect(home.root / "legal" / "index.db")
+    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     chunk_id = db.execute("SELECT chunk_id FROM chunks").fetchone()[0]
     read = read_chunk(home, "legal", chunk_id)
     assert read.chunks[0].text == "brand new wording, longer than before"

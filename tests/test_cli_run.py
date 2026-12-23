@@ -43,6 +43,30 @@ def test_kb_lifecycle(run, tmp_path):
     assert _json(run("kb", "list"))["kbs"] == []
 
 
+def test_project_selects_the_kbs(tmp_path):
+    home = tmp_path / "home"
+
+    def run(*args: str):
+        return runner.invoke(app, ["run", "--home", str(home), "--format", "json", *args])
+
+    assert run("kb", "new", "--kb", "legal").exit_code == 0
+    assert run("--project", "7", "kb", "new", "--kb", "legal", "--title", "七").exit_code == 0
+    assert (home / "0" / "legal").is_dir() and (home / "7" / "legal").is_dir()
+    assert _json(run("kb", "list"))["project"] == 0
+    listed = _json(run("--project", "7", "kb", "list"))
+    assert listed["project"] == 7 and [k["title"] for k in listed["kbs"]] == ["七"]
+    assert _json(run("--project", "8", "kb", "list"))["kbs"] == []
+    missing = run("--project", "8", "kb", "status", "--kb", "legal")
+    assert missing.exit_code == 1 and _json(missing)["error"]["code"] == "not_found"
+    assert not (home / "8").exists()
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "seven", ""])
+def test_a_bad_project_is_a_usage_error(run, value):
+    result = runner.invoke(app, ["run", f"--project={value}", "kb", "list"])
+    assert result.exit_code == 2
+
+
 def test_kb_set_description(run):
     run("kb", "new", "--kb", "courtskb")
     updated = _json(run("kb", "set", "--kb=courtskb", "--description=裁判例のナレッジベース"))
@@ -91,7 +115,7 @@ def test_source_commands(run, tmp_path):
     assert added.exit_code == 0, added.output
     assert _json(added)["source"]["include"] == ["**/*.txt"]
     ids = [s["id"] for s in _json(run("source", "list", "--kb", "legal"))["sources"]]
-    assert ids == ["kitei", "sink"]
+    assert ids == ["kitei"]
     report = run("source", "test", "--kb", "legal", "--source", "kitei")
     assert report.exit_code == 0 and _json(report)["files_matched"] == 1
     removed = run("source", "remove", "--kb", "legal", "--source", "kitei", "--yes")

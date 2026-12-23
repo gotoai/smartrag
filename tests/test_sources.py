@@ -65,22 +65,20 @@ def test_glob_rejects_absolute_patterns():
 # --- add ---------------------------------------------------------------------------
 
 
-def test_add_and_list_includes_the_sink(home, docs):
+def test_add_and_list(home, docs):
     added = add_source(home, "legal", "kitei", str(docs), include=["**/*.txt"])
     assert added.source.root_exists and added.source.include == ["**/*.txt"]
     listed = list_sources(home, "legal")
-    assert [(s.id, s.kind) for s in listed.sources] == [("kitei", "source"), ("sink", "sink")]
+    assert [s.id for s in listed.sources] == ["kitei"]
     assert "**/.git/**" in listed.builtin_exclude
 
 
-def test_add_refuses_conflicts_and_reserved_ids(home, docs):
+def test_add_refuses_conflicts_and_bad_ids(home, docs):
     add_source(home, "legal", "kitei", str(docs))
     with pytest.raises(Conflict):
         add_source(home, "legal", "kitei", str(docs / "sub"))
     with pytest.raises(Conflict, match="already source"):
         add_source(home, "legal", "again", str(docs))
-    with pytest.raises(InvalidRequest, match="reserved"):
-        add_source(home, "legal", "sink", str(docs))
     with pytest.raises(InvalidRequest):
         add_source(home, "legal", "Bad Id", str(docs))
 
@@ -97,7 +95,7 @@ def test_add_checks_the_location(home, docs, tmp_path):
     added = add_source(home, "legal", "nas", str(tmp_path / "unmounted"), allow_missing=True)
     assert not added.source.root_exists
     with pytest.raises(InvalidRequest, match="inside the kb"):
-        add_source(home, "legal", "self", str(home.root / "legal" / "sink"))
+        add_source(home, "legal", "self", str(home.project_dir / "legal" / "cache"))
     with pytest.raises(Unsupported):
         add_source(home, "legal", "bucket", "s3://bucket/docs")
     with pytest.raises(InvalidRequest, match="--exclude"):
@@ -119,12 +117,10 @@ def test_remove(home, docs):
     add_source(home, "legal", "kitei", str(docs))
     removed = remove_source(home, "legal", "kitei")
     assert removed.source == "kitei" and removed.documents_removed is None
-    assert [s.id for s in list_sources(home, "legal").sources] == ["sink"]
+    assert list_sources(home, "legal").sources == []
     assert (docs / "就業規則.txt").exists()
     with pytest.raises(NotFound):
         remove_source(home, "legal", "kitei")
-    with pytest.raises(InvalidRequest, match="sink cannot be removed"):
-        remove_source(home, "legal", "sink")
 
 
 # --- test --------------------------------------------------------------------------
@@ -206,12 +202,10 @@ def test_test_missing_root_is_not_ok(home, tmp_path):
     assert not report.ok and report.root_kind == "missing"
 
 
-def test_test_a_single_file_and_the_sink(home, docs):
+def test_test_a_single_file(home, docs):
     add_source(home, "legal", "one", str(docs / "就業規則.txt"))
     report = src.test_source(home, "legal", "one")
     assert report.root_kind == "file" and report.files_matched == 1
-    sink = src.test_source(home, "legal", "sink")
-    assert sink.ok and sink.files_matched == 0
 
 
 def test_update_source_and_document_counts(tmp_path):
@@ -225,7 +219,7 @@ def test_update_source_and_document_counts(tmp_path):
     (docs / "a.md").write_text("# A\n\ntext\n", encoding="utf-8")
     home.new("legal")
     add_source(home, "legal", "docs", str(docs))
-    assert [s.documents for s in list_sources(home, "legal").sources] == [None, None]
+    assert [s.documents for s in list_sources(home, "legal").sources] == [None]
     path = home.kb_dir("legal") / "config.yaml"
     path.write_text("# mine\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
     result = update_source(home, "legal", "docs", exclude=["**/*.pdf"], recursive=False)
@@ -236,10 +230,8 @@ def test_update_source_and_document_counts(tmp_path):
     assert update_source(home, "legal", "docs", exclude=["**/*.pdf"]).changed == []
     with pytest.raises(InvalidRequest):
         update_source(home, "legal", "docs", include=["/abs"])
-    with pytest.raises(InvalidRequest):
-        update_source(home, "legal", "sink", include=["**/*.md"])
     with pytest.raises(NotFound):
         update_source(home, "legal", "nosuch", include=["**/*.md"])
     sync_kb(home, "legal", embedder=CharEmbedder())
     assert {s.id: s.documents for s in list_sources(home, "legal").sources} == \
-        {"docs": 1, "sink": 0}
+        {"docs": 1}

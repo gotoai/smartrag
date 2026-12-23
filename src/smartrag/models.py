@@ -8,7 +8,7 @@ Ids are stable:
 
 * `doc_id` — never changes for one file in one source.
 * `chunk_id` — `<doc_id>:v<version>:c<ordinal>`; tied to one version of the document,
-  so a chunk from before a re-ingestion is answered with `410 chunk_superseded`.
+  so a chunk from before a re-indexing is answered with `410 chunk_superseded`.
 
 There is no `answer` field anywhere: Smart RAG returns evidence, never the answer.
 """
@@ -91,7 +91,7 @@ class SearchFilters(_Request):
     """v1 filters: lists mean OR, `modified_at` is a range, `path_prefix` a folder.
 
     No query language in v1. Custom metadata fields will extend this model once
-    ingestion records them (they will then also appear in `GET /v1/sources`).
+    indexing records them (they will then also appear in `GET /v1/sources`).
     """
 
     source_id: list[str] | None = None

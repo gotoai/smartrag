@@ -1,19 +1,23 @@
-"""The Smart RAG home: one directory per knowledge base.
+"""The Smart RAG home: one directory per project, and in it one per knowledge base.
 
 ```
 <home>/
-  legal/
-    config.yaml        this kb's settings (secrets only as ${ENV} references)
-    index.db           SQLite index, created by the first sync
-    sink/              files copied in by `kb ingest`
-    cache/  runs/      derived vector cache; per-run sync reports
-    history.db         one row per run, for listing and paging (`smartrag.kb.runs`)
-    smartrag.lock      held by a sync or a config change
-  factory/
-    config.yaml        kind: remote — endpoint and token reference only
+  0/                     project 0, the default
+    legal/
+      config.yaml        this kb's settings (secrets only as ${ENV} references)
+      index.db           SQLite index, created by the first sync
+      cache/  runs/      derived vector cache; per-run sync reports
+      history.db         one row per run, for listing and paging (`smartrag.kb.runs`)
+      smartrag.lock      held by a sync or a config change
+    factory/
+      config.yaml        kind: remote — endpoint and token reference only
+  7/                     another project
+    legal/               a kb id is unique within its project only
 ```
 
-`--home` > `$SMARTRAG_HOME` > `~/.smartrag`. A kb's id is its directory name.
+`--home` > `$SMARTRAG_HOME` > `~/.smartrag`. A project's id is a non-negative integer, and
+its directory is named by the id in decimal. A kb's id is its directory name. A `Home`
+works inside one project.
 """
 
 from __future__ import annotations
@@ -35,7 +39,6 @@ from smartrag.kb.config import (
     ENV_REF,
     ID_PATTERN,
     MAX_DESCRIPTION,
-    SINK_ID,
     ChunkConfig,
     ConfigDocument,
     EmbeddingConfig,
@@ -66,6 +69,7 @@ from smartrag.kb.uris import uri_to_path
 
 HOME_ENV = "SMARTRAG_HOME"
 DEFAULT_HOME = "~/.smartrag"
+DEFAULT_PROJECT = 0
 INDEX_FILE = "index.db"
 REBUILD_FILE = f"{INDEX_FILE}.rebuild"
 """A `kb reindex --rebuild` in progress, or stopped and waiting to be continued."""
@@ -77,23 +81,20 @@ def resolve_home(explicit: str | Path | None = None) -> Path:
     return Path(raw).expanduser().absolute()
 
 
-def tree_stats(root: Path) -> tuple[int, int]:
-    """(files, bytes) under `root`, not following symlinks."""
-    files = size = 0
-    for dirpath, _dirnames, filenames in os.walk(root):
-        for name in filenames:
-            try:
-                info = os.lstat(os.path.join(dirpath, name))
-            except OSError:
-                continue
-            files += 1
-            size += info.st_size
-    return files, size
-
-
 class Home:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, project: int = DEFAULT_PROJECT) -> None:
+        if isinstance(project, bool) or not isinstance(project, int) or project < 0:
+            raise ValueError(f"a project id is a non-negative integer, not {project!r}")
         self.root = root
+        self.project = project
+
+    @property
+    def project_dir(self) -> Path:
+        return self.root / str(self.project)
+
+    def no_such_kb(self, kb_id: str) -> NotFound:
+        return NotFound(f"no kb {kb_id!r} in project {self.project} of {self.root}",
+                        {"kb": kb_id, "project": self.project, "home": str(self.root)})
 
     # --- locating ------------------------------------------------------------------
 
@@ -102,14 +103,13 @@ class Home:
             check_id(kb_id, "kb id")
         except ValueError as exc:
             raise InvalidRequest(str(exc), {"kb": kb_id}) from exc
-        return self.root / kb_id
+        return self.project_dir / kb_id
 
     def document(self, kb_id: str) -> ConfigDocument:
         """The kb's config.yaml, editable in place."""
         kb_dir = self.kb_dir(kb_id)
         if not (kb_dir / CONFIG_FILE).is_file():
-            raise NotFound(f"no kb {kb_id!r} in {self.root}",
-                           {"kb": kb_id, "home": str(self.root)})
+            raise self.no_such_kb(kb_id)
         document = ConfigDocument.load(kb_dir / CONFIG_FILE)
         if document.model.id != kb_id:
             raise ConfigError(
@@ -120,21 +120,22 @@ class Home:
     def load(self, kb_id: str) -> KbConfig:
         return self.document(kb_id).model
 
-    def sink_dir(self, config: KbConfig) -> Path:
-        sink = Path(config.sink or SINK_ID).expanduser()
-        return sink if sink.is_absolute() else self.kb_dir(config.id) / sink
+    def _exists(self, kb_id: str) -> Conflict:
+        return Conflict(f"kb {kb_id!r} already exists in project {self.project} of {self.root}",
+                        {"kb": kb_id, "project": self.project})
 
     # --- kb list -------------------------------------------------------------------
 
     def list(self) -> KbList:
         kbs: list[KbSummary] = []
-        if self.root.is_dir():
-            for entry in sorted(self.root.iterdir()):
+        if self.project_dir.is_dir():
+            for entry in sorted(self.project_dir.iterdir()):
                 if not (entry.is_dir() and ID_PATTERN.match(entry.name)
                         and (entry / CONFIG_FILE).is_file()):
                     continue
                 kbs.append(self._summary(entry.name))
-        return KbList(home=str(self.root), home_exists=self.root.is_dir(), kbs=kbs)
+        return KbList(home=str(self.root), home_exists=self.root.is_dir(),
+                      project=self.project, kbs=kbs)
 
     def _summary(self, kb_id: str) -> KbSummary:
         try:
@@ -159,7 +160,7 @@ class Home:
         its chunk sizes, the defaults otherwise."""
         kb_dir = self.kb_dir(kb_id)
         if kb_dir.exists():
-            raise Conflict(f"kb {kb_id!r} already exists in {self.root}", {"kb": kb_id})
+            raise self._exists(kb_id)
         description = _checked_description(description)
         config = self._new_config(kb_id, title, description, provider_id, model_profile_id,
                                   endpoint or EndpointSettings(), chunk, remote, remote_kb,
@@ -169,13 +170,14 @@ class Home:
         self.root.mkdir(parents=True, exist_ok=True)
         if created_root:
             os.chmod(self.root, 0o700)
+        self.project_dir.mkdir(mode=0o700, exist_ok=True)
         try:
             kb_dir.mkdir(mode=0o700)
         except FileExistsError as exc:
-            raise Conflict(f"kb {kb_id!r} already exists in {self.root}", {"kb": kb_id}) from exc
+            raise self._exists(kb_id) from exc
         try:
             if config.kind == "local":
-                for name in (SINK_ID, *LOCAL_SUBDIRS):
+                for name in LOCAL_SUBDIRS:
                     (kb_dir / name).mkdir(mode=0o700)
             ConfigDocument.create(kb_dir / CONFIG_FILE, config).save()
         except BaseException:
@@ -270,11 +272,6 @@ class Home:
         status.embedding = EmbeddingInfo(
             provider_id=spec.provider_id, model_profile_id=spec.model_profile_id,
             model_canonical_name=spec.model_canonical_name, vector_space=spec.space.key)
-        sink = self.sink_dir(config)
-        if sink.is_dir():
-            status.sink_files, status.sink_bytes = tree_stats(sink)
-        else:
-            warnings.append(f"sink directory {sink} is missing")
         index = kb_dir / INDEX_FILE
         status.index = IndexInfo(exists=index.is_file(), path=str(index),
                                  bytes=index.stat().st_size if index.is_file() else None)
@@ -382,33 +379,17 @@ class Home:
     # --- kb remove -----------------------------------------------------------------
 
     def remove(self, kb_id: str) -> KbRemoved:
-        """Delete the kb's directory: config, index, cache, reports and the sink's copies.
-
-        The user's original files are never touched. A sink configured outside the kb's
-        directory is left in place, since it may be a folder the user also uses."""
+        """Delete the kb's directory: config, index, cache and reports. A kb whose config
+        cannot be read is removed too. The files of its sources are never touched."""
         kb_dir = self.kb_dir(kb_id)
         if kb_dir.is_symlink():
             raise InvalidRequest(f"{kb_dir} is a symbolic link; remove it by hand")
         if not (kb_dir / CONFIG_FILE).is_file():
-            raise NotFound(f"no kb {kb_id!r} in {self.root}",
-                           {"kb": kb_id, "home": str(self.root)})
-        try:
-            config: KbConfig | None = self.load(kb_id)
-        except ConfigError:
-            config = None  # a broken kb can still be removed
+            raise self.no_such_kb(kb_id)
         with kb_lock(kb_dir, "kb remove"):
-            if config is None:
-                sink: Path | None = kb_dir / SINK_ID  # unreadable config: assume the default
-            else:
-                sink = self.sink_dir(config) if config.kind == "local" else None
-            inside = sink is not None and kb_dir in sink.parents
-            sink_files = tree_stats(sink)[0] if sink is not None and inside and sink.is_dir() \
-                else 0
             index_existed = (kb_dir / INDEX_FILE).is_file()
             shutil.rmtree(kb_dir)
-        return KbRemoved(kb=kb_id, path=str(kb_dir), sink_files_deleted=sink_files,
-                         index_deleted=index_existed,
-                         kept_sink=str(sink) if sink is not None and not inside else None)
+        return KbRemoved(kb=kb_id, path=str(kb_dir), index_deleted=index_existed)
 
 
 def _new_embedding(provider_id: str, model_profile_id: str,

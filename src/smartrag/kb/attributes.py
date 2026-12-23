@@ -62,7 +62,7 @@ ROLES = ("title", "link")
 ESCAPE = "_attr_"
 CLASHING = frozenset({
     "kb_id", "doc_id", "chunk_id", "source_id", "file_path", "file_type", "page", "page_end",
-    "location", "heading_path", "origin_path", "indexed_at", "rank", "score", "snippet",
+    "location", "heading_path", "indexed_at", "rank", "score", "snippet",
     "text", "citation", "attributes", "source", "modified_after", "modified_before",
 })
 """Smart RAG's own result and filter fields: an attribute of the same name is escaped."""

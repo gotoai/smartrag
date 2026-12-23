@@ -108,7 +108,7 @@ def test_filters(home):
     by_path = search_kb(home, "legal", "相続税", filters=SearchFilter(path_prefix="hr/"),
                         search_mode="keyword")
     assert by_path.results == []
-    by_source = search_kb(home, "legal", "相続税", filters=SearchFilter(source=["sink"]),
+    by_source = search_kb(home, "legal", "相続税", filters=SearchFilter(source=["other"]),
                           embedder=CharEmbedder())
     assert by_source.results == []
 
@@ -166,7 +166,7 @@ def test_search_errors(home, tmp_path):
         search_kb(home, "factory", "x")
     with pytest.raises(InvalidRequest):
         search_kb(home, "legal", "   ")
-    path = home.root / "legal" / "config.yaml"
+    path = home.project_dir / "legal" / "config.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace("ruri-v3-310m@8k", "other@1"),
                     encoding="utf-8")
     with pytest.raises(ConfigError, match="other@1"):
@@ -177,7 +177,7 @@ def test_search_errors(home, tmp_path):
 
 
 def _chunk_id(home, path_like: str, ordinal: int = 0) -> str:
-    db = sqlite3.connect(home.root / "legal" / "index.db")
+    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     return db.execute("SELECT c.chunk_id FROM chunks c JOIN documents d USING (doc_id) "
                       "WHERE d.rel_path = ? AND c.ordinal = ?", (path_like, ordinal)).fetchone()[0]
 
@@ -251,7 +251,7 @@ def test_cli_search_and_read(home):
 def test_search_after_the_wal_files_are_gone(home):
     """Regression: a read-only open failed ("unable to open database file") once SQLite
     had removed index.db-wal and index.db-shm, as it does when the last writer closes."""
-    kb_dir = home.root / "legal"
+    kb_dir = home.project_dir / "legal"
     for name in ("index.db-wal", "index.db-shm"):
         (kb_dir / name).unlink(missing_ok=True)
     result = search_kb(home, "legal", "賃金", search_mode="keyword")
@@ -267,7 +267,7 @@ def test_reading_never_creates_or_changes_an_index(home, tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         SqliteIndex.open(missing, readonly=True)
     assert not missing.exists()
-    store = SqliteIndex.open(home.root / "legal" / "index.db", readonly=True)
+    store = SqliteIndex.open(home.project_dir / "legal" / "index.db", readonly=True)
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         store.db.execute("DELETE FROM documents")
     store.close()

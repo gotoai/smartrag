@@ -33,7 +33,7 @@ class NotFound(SmartRAGError):
 
 
 class ChunkSuperseded(SmartRAGError):
-    """The chunk belongs to an older version of its document (it was re-ingested).
+    """The chunk belongs to an older version of its document (it was indexed again).
 
     `details` carries `doc_id` and `current_version`, so an agent can re-read the
     document instead of failing silently.

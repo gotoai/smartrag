@@ -366,7 +366,6 @@ def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include:
     rows = {int(row["id"]): row for row in kb.store.db.execute(
         f"SELECT c.id, c.chunk_id, c.doc_id, c.prefix, c.heading_path, c.page, c.page_end, "
         f"c.location, d.source_id, d.rel_path, d.uri, d.title, d.file_type, d.indexed_at, "
-        f"{kb.origin_column} AS origin_path, "
         f"substr(ct.text, c.start + 1, c.end - c.start) AS text "
         f"FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
         f"JOIN contents ct ON ct.content_hash = d.content_hash WHERE c.id IN ({marks})", ids)}
@@ -398,8 +397,7 @@ def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include:
             citation=KbCitation(source_id=row["source_id"], path=row["rel_path"],
                                 file_path=uri_to_file_path(row["uri"]), page=row["page"],
                                 page_end=row["page_end"], location=row["location"],
-                                heading_path=headings,
-                                origin_path=row["origin_path"], link=doc.link if doc else None),
+                                heading_path=headings, link=doc.link if doc else None),
             indexed_at=row["indexed_at"], metadata={"file_type": row["file_type"]},
             attributes=doc.attributes if doc else {}))
     return hits

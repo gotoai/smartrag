@@ -146,7 +146,8 @@ class Jobs:
         # Not a daemon: a run with embedding parallelism starts worker processes of its
         # own, which a daemon may not. It still ends with `serve` (see `_interrupt_when`).
         process = context.Process(target=run_task, name=f"smartrag-{kind}-{kb_id}",
-                                  args=(str(self.home.root), kb_id, kind, events, stop, pause),
+                                  args=(str(self.home.root), self.home.project, kb_id, kind, events, stop,
+                                        pause),
                                   daemon=False)
         process.start()
         job = Job(kb=kb_id, kind=kind, started=datetime.now(timezone.utc), process=process,
@@ -212,7 +213,7 @@ class Jobs:
 # --- in the child process ---------------------------------------------------------------
 
 
-def run_task(home_root: str, kb_id: str, kind: Kind, events: Any, stop: Any,
+def run_task(home_root: str, project: int, kb_id: str, kind: Kind, events: Any, stop: Any,
              pause: Any) -> None:
     from smartrag.errors import SmartRAGError
     from smartrag.kb.reindex import reindex_rebuild
@@ -223,7 +224,7 @@ def run_task(home_root: str, kb_id: str, kind: Kind, events: Any, stop: Any,
     parent = multiprocessing.parent_process()
     threading.Thread(target=_interrupt_when, args=(stop, parent), name="stop-request",
                      daemon=True).start()
-    home = Home(Path(home_root))
+    home = Home(Path(home_root), project)
     operation = "reindex-rebuild" if kind == "rebuild" else "sync"
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 

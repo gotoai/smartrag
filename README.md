@@ -16,7 +16,7 @@ and PostgreSQL.
 ## Run
 
 ```sh
-uv venv --python 3.12 && uv pip install -e '.[dev]'   # '.[tables]' adds DuckDB for tables
+uv venv --python 3.12 && uv pip install -e '.[dev]'
 .venv/bin/pytest
 ```
 
@@ -55,14 +55,14 @@ Quote any value that contains spaces or `*` (`'**/*.pdf'`), so the shell passes 
 ### General form
 
 ```
-smartrag run [--env FILE] [--home DIR] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
-smartrag mcp [--env FILE] [--home DIR] [--allow-kb ID]…
+smartrag run [--env FILE] [--home DIR] [--project N] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
+smartrag mcp [--env FILE] [--home DIR] [--project N] [--allow-kb ID]…
 smartrag serve [--env FILE] [--home DIR] [--host HOST] [--port PORT]
                [--console=true|false] [--console-port PORT] [--log-level LEVEL]
 smartrag version
 ```
 
-- `--env`, `--home` and `--format` belong to `run` and go **before** the subject:
+- `--env`, `--home`, `--project` and `--format` belong to `run` and go **before** the subject:
   `smartrag run --home ./raghome kb list`, not `smartrag run kb list --home ./raghome`.
 - `--env FILE` reads environment variables (provider keys, `SMARTRAG_*` settings) from a
   file before anything else: one `NAME=VALUE` per line, `#` comment lines, an optional
@@ -70,15 +70,20 @@ smartrag version
   variable already set in the environment wins over the file. A malformed line stops
   `run` and `serve` with exit 2, naming the line; `mcp` reports it on stderr and starts
   without the file.
-- `--home DIR` is the folder that holds all kbs. Without it: `$SMARTRAG_HOME`, else
-  `~/.smartrag`.
+- `--home DIR` is the folder that holds all projects and their kbs. Without it:
+  `$SMARTRAG_HOME`, else `~/.smartrag`.
+- `--project N` selects the project, a non-negative integer; the default is 0. A kb
+  belongs to one project and lives in `<home>/<N>/<kb id>/`, so a kb id is unique within
+  its project only. A project is only this folder level: there are no project commands,
+  and `kb new` creates the folder when it is missing. Someone who works alone never needs
+  the option. `smartrag serve` works on project 0.
 - `--format text` (default) prints for people, errors on stderr. `--format json` prints one
   JSON document on stdout, also for a failure (`{"error": {"code", "message", "details"}}`).
 - Everything after the verb (its options and arguments) may come in any order.
-- `--kb ID` is required by every command that acts on one kb, even when the home holds only
-  one kb.
+- `--kb ID` is required by every command that acts on one kb, even when the project holds
+  only one kb.
 - **Ids** (kb, source): 1–64 characters of lowercase letters, digits, `-` and `_`, starting
-  with a letter or a digit. `sink` is reserved for each kb's own folder of ingested copies.
+  with a letter or a digit.
 - **Confirmation:** `kb remove`, `source remove` and `kb reindex --rebuild` ask before
   deleting or rebuilding. With `--format json`, or when stdin is not a terminal, nobody can
   answer, so the command fails unless you pass `--yes`.
@@ -90,8 +95,8 @@ smartrag version
 | 0 | Done (a search with no results is also 0) |
 | 1 | Failed; the message says why. `source test` also exits 1 when the source's location is missing or cannot be read |
 | 2 | The command line is wrong: an unknown option, a missing required option, a bad value |
-| 3 | `kb sync`, `kb ingest`, `kb reindex` only: done, but some files were skipped or failed |
-| 130 | `kb sync`, `kb ingest`, `kb reindex` only: interrupted (Ctrl-C). Running the same command again continues where it stopped |
+| 3 | `kb sync`, `kb reindex` only: done, but some files were skipped or failed |
+| 130 | `kb sync`, `kb reindex` only: interrupted (Ctrl-C). Running the same command again continues where it stopped |
 
 ### Commands at a glance
 
@@ -105,20 +110,14 @@ smartrag version
 | [`kb describe`](#kb-describe) | Show what a kb holds: its sources, documents and attributes |
 | [`kb remove`](#kb-remove) | Delete a kb |
 | [`kb sync`](#kb-sync) | Index the sources' new and changed files, remove deleted ones |
-| [`kb ingest`](#kb-ingest) | Copy files into the kb and index them |
 | [`kb reindex`](#kb-reindex) | Re-process old documents, or rebuild the whole index |
 | [`kb search`](#kb-search) | Search a kb |
 | [`kb read`](#kb-read) | Read a search result with its context |
-| [`kb query`](#kb-query) | Run read-only SQL over a kb's tables |
 | [`source list`](#source-list) | List a kb's sources |
 | [`source add`](#source-add) | Register a folder or file for `kb sync` to follow |
 | [`source set`](#source-set) | Change a source's include and exclude patterns or recursion |
 | [`source remove`](#source-remove) | Unregister a source and remove its documents |
 | [`source test`](#source-test) | Show which files a sync of a source would read |
-| [`table list`](#table-list) | List a kb's table locations and their tables |
-| [`table add`](#table-add) | Register a file or folder of tables for `kb sync` to import |
-| [`table remove`](#table-remove) | Unregister a table location and drop its tables |
-| [`table describe`](#table-describe) | Show a table's columns, profile, links and sample rows |
 | [`provider list`](#provider-list) | List the embedding providers and models |
 
 ### kb commands
@@ -129,7 +128,7 @@ smartrag version
 smartrag run kb list
 ```
 
-Lists the kbs in the home as a table: id, title, kind (`local` or `remote`), number of
+Lists the kbs of the project as a table: id, title, kind (`local` or `remote`), number of
 sources, and state. The state is `ok`; `locked` (a sync or another writing command is running
 on the kb); or `config_error`, followed by what is wrong in its `config.yaml`.
 
@@ -149,7 +148,7 @@ smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
                     --remote URL --token-env VAR [--remote-kb REMOTE_ID]
 ```
 
-Creates `<home>/ID/` with `config.yaml`, `sink/`, `cache/` and `runs/`. The first form makes
+Creates `<home>/<project>/ID/` with `config.yaml`, `cache/` and `runs/`. The first form makes
 a **local** kb: the index is built and kept on this machine.
 
 | Option | Default | Meaning |
@@ -223,7 +222,7 @@ smartrag run kb verify --kb edinet
 smartrag run kb status --kb ID
 ```
 
-Shows the kb's settings, sources, sink, index size and last sync, whether a command holds its
+Shows the kb's settings, sources, index size and last sync, whether a command holds its
 lock, which environment variables it needs and whether they are set, and warnings. Makes no
 network calls.
 
@@ -273,8 +272,8 @@ smartrag run --format json kb describe --kb edinet
 smartrag run kb remove --kb ID [--yes]
 ```
 
-Deletes the folder `<home>/ID/`: its config, its index and the copies in its sink. The
-original files of its sources are never touched. Asks first; `--yes` skips the question.
+Deletes the folder `<home>/<project>/ID/`: its config and its index. The files of its sources are
+never touched. Asks first; `--yes` skips the question.
 
 ```sh
 smartrag run kb remove --kb old-test --yes
@@ -283,7 +282,7 @@ smartrag run kb remove --kb old-test --yes
 #### `kb sync`
 
 ```
-smartrag run kb sync --kb ID [--source SID|sink] [--dry-run] [--force]
+smartrag run kb sync --kb ID [--source SID] [--dry-run] [--force]
                      [--embedding-parallelism N] [--adapt-to-rate-limit=true|false]
                      [--refresh SECONDS] [--exit-with-parent=true|false]
 ```
@@ -297,7 +296,7 @@ Before any file, it reads each source's attributes folder and applies it if it c
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--source SID` | all sources and the sink | Sync only this source (`sink`: only the ingested copies). Documents of other sources are left as they are |
+| `--source SID` | all sources | Sync only this source. Documents of other sources are left as they are |
 | `--dry-run` | off | List, extract and chunk the files, and report documents, chunks and estimated tokens. Calls no embedding endpoint and writes nothing |
 | `--force` | off | Re-extract every file, changed or not. Chunks whose text did not change keep their vectors, so only changed text is embedded |
 | `--embedding-parallelism N` | `$SMARTRAG_EMBEDDING_PARALLELISM`, else the kb's `embedding.parallelism` (1 unless set) | Embedding requests in flight at once (1 to 4), each in its own worker process. Raise it for a remote endpoint, so the GPU does not wait for the network. 4 is a hard limit, wherever the value comes from. The variable sets it for every kb on the host, also for the web console's tasks; it can come from an `--env` file |
@@ -335,33 +334,6 @@ smartrag run kb sync --kb legal
 smartrag run kb sync --kb legal --dry-run                     # how much would be embedded
 smartrag run kb sync --kb edinet --embedding-parallelism 4    # remote endpoint
 smartrag run kb sync --kb legal --source kitei --force        # after changing extraction
-```
-
-#### `kb ingest`
-
-```
-smartrag run kb ingest --kb ID PATH… [--recursive=true|false] [--dry-run]
-                       [--embedding-parallelism N] [--adapt-to-rate-limit=true|false]
-                       [--exit-with-parent=true|false]
-```
-
-Copies the named files into the kb's sink (`<home>/ID/sink/`), then syncs the sink. The
-copies are snapshots: later edits to the originals are not picked up (to follow a folder,
-use `source add`). Only file types Smart RAG can read are copied. The same content twice,
-under any name, is copied once.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `PATH…` | required | One or more files or folders |
-| `--recursive=true\|false` | `false` | `true`: copy the files inside the named folders, at every depth. With `false`, naming a folder is refused before anything is copied |
-| `--dry-run` | off | Report the files, bytes, chunks and tokens; copy and embed nothing |
-| others | | As for `kb sync` |
-
-Exit 3 also when a named file was skipped (unsupported type, unreadable).
-
-```sh
-smartrag run kb ingest --kb legal ~/Downloads/契約書_2026.pdf ~/Downloads/覚書.docx
-smartrag run kb ingest --kb legal ~/Documents/規程 --recursive=true
 ```
 
 #### `kb reindex`
@@ -445,9 +417,8 @@ documents by a key and lets each value contribute its best `--top` passages: wit
 
 - The key is any attribute the kb has, or `source`. Documents without a value for it are
   left out, and the output counts them.
-- With a list for the key in `--attr` (the companies a SQL query over the kb's
-  [tables](#tables) selected, say), the partitions are those values; the output names the
-  values that have no documents.
+- With a list for the key in `--attr` (a list of companies chosen elsewhere, say), the
+  partitions are those values; the output names the values that have no documents.
 - Results keep one score across all partitions, so a company whose best passage ranks 40th
   overall comes after one whose best ranks 3rd. Pages run through every partition, in that
   order, to a depth of 10,000 results.
@@ -497,22 +468,6 @@ smartrag run kb read --kb edinet --chunk d_ae50b334255c36406537:7a7b5aa3299b3646
 smartrag run kb read --kb edinet --chunk d_ae50b334255c36406537:7a7b5aa3299b3646 --scope document --page 2
 ```
 
-#### `kb query`
-
-```
-smartrag run kb query --kb ID --sql "SELECT …" [--max-rows N]
-```
-
-Runs one read-only SQL statement (DuckDB's dialect) over the kb's [tables](#tables), as an
-agent's `query` tool does, and prints the rows, how many the query produced, and the tables
-it read. `--max-rows` (default 100, at most 1,000) limits the rows shown, not the query:
-aggregate in SQL rather than fetching many rows. A query is stopped after 30 s.
-
-```sh
-smartrag run kb query --kb edinet --sql "SELECT industry, count(*) FROM financials GROUP BY 1 ORDER BY 2 DESC"
-smartrag run --format json kb query --kb edinet --sql "SELECT * FROM companies WHERE sec_code = '7203'"
-```
-
 ### source commands
 
 A **source** is a folder (or one file) that `kb sync` follows. Smart RAG reads the files
@@ -525,9 +480,8 @@ where they are and copies nothing. A source has no settings command: to change i
 smartrag run source list --kb ID
 ```
 
-Lists the kb's sources and its `sink` as a table: id, kind, location (marked `missing` if
-it does not exist now), whether subfolders are included, and the include and exclude
-patterns. The last line lists the patterns that are always skipped.
+Lists the kb's sources as a table: id, location (marked `missing` if it does not exist
+now), whether subfolders are included, and the include and exclude patterns. The last line lists the patterns that are always skipped.
 
 #### `source add`
 
@@ -592,7 +546,7 @@ smartrag run source remove --kb ID --source SID [--yes]
 ```
 
 Unregisters the source and removes its documents from the index. Its files are not touched.
-Asks first; `--yes` skips the question. The `sink` cannot be removed.
+Asks first; `--yes` skips the question.
 
 ```sh
 smartrag run source remove --kb legal --source share --yes
@@ -601,7 +555,7 @@ smartrag run source remove --kb legal --source share --yes
 #### `source test`
 
 ```
-smartrag run source test --kb ID --source SID|sink [--sample N]
+smartrag run source test --kb ID --source SID [--sample N]
 ```
 
 Walks the source the way `kb sync` would, without reading file contents or changing
@@ -611,57 +565,6 @@ the matching paths. Run it after `source add`, or after editing a source's patte
 
 ```sh
 smartrag run source test --kb edinet --source filings --sample 20
-```
-
-### table commands
-
-A table location is a file or a folder of tables; it is named by its path, with no id of
-its own, since agents see only the tables. Tables are imported by `kb sync`, not by
-`table add`. See [Tables](#tables).
-
-#### `table list`
-
-```
-smartrag run table list --kb ID
-```
-
-Each location, and the tables its last sync imported, with their rows, columns and file.
-
-#### `table add`
-
-```
-smartrag run table add --kb ID LOCATION [--allow-missing=true|false]
-```
-
-Registers `LOCATION`, a file or a folder (a path or a `file://` URI): a folder is taken
-whole, with its subfolders. The next `kb sync` imports it. `--allow-missing=true` accepts a
-location that does not exist now, such as a share that is not mounted.
-
-```sh
-smartrag run table add --kb edinet /data/EDINET_DATA/rag/tables
-```
-
-#### `table remove`
-
-```
-smartrag run table remove --kb ID LOCATION [--yes]
-```
-
-Unregisters the location, as it was added, and drops its tables at once. Its files are not
-touched. Asks first; `--yes` skips the question.
-
-#### `table describe`
-
-```
-smartrag run table describe --kb ID NAME
-```
-
-Shows a table as an agent's `describe_table` sees it: each column's type, unit and meaning,
-its nulls, distinct values, minimum and maximum, the columns that link to document
-attributes, a few rows, and the warnings of its import.
-
-```sh
-smartrag run table describe --kb edinet financials
 ```
 
 ### `provider list`
@@ -705,7 +608,6 @@ rag/
 Every `kb sync` and `kb reindex` reads this folder and applies it if it changed; there is no
 separate command, and the location cannot be changed. A source without such a folder has no
 attributes. The folder is never indexed as documents, even by a source that contains it.
-Files ingested into the sink have no attributes.
 
 **Agents see every attribute.** Whatever `attributes.jsonl` holds is shown to agents with
 each search result, and can go from there to the model's provider and into answers. Leave
@@ -751,49 +653,9 @@ attributes data: 36,060 rows applied
            3 lines skipped: not valid JSON (812, 9051, 20113)
 ```
 
-### Tables
-
-A kb can hold tables beside its documents, for questions about figures (totals, rankings,
-conditions over many companies) that search answers badly. Install the `tables` extra
-(`pip install 'smartrag[tables]'`) for DuckDB.
-
-- **What is read:** `.csv`, `.tsv`, Excel (`.xlsx`, `.xlsm`, `.xls`, `.xlsb`) and SQLite
-  (`.sqlite`, `.sqlite3`, `.db`). One table per CSV or TSV file, per visible sheet, per
-  SQLite table (views are skipped). The first non-empty row of a CSV, TSV or sheet is its
-  header.
-- **Names:** the file name made safe for SQL: lower case, anything but letters (Japanese
-  included), digits and `_` becomes `_`. A sheet or SQLite table adds its own name:
-  `book_売上`. Column names are made safe the same way. Two files giving the same name are
-  an error naming both; rename one of them.
-- **Types are read from every value of a column:** integer, number, boolean, date or
-  timestamp when all values read as one, else text. Thousands separators, full-width digits
-  and a leading `△` or `▲` (negative) are understood; `-`, `－`, `N/A` and an empty cell are
-  null. A column with a leading zero (`0123`) or mixing `7203` with `627A` stays text, so
-  codes keep their form. Text files may be UTF-8, UTF-16 with a BOM, or Shift_JIS (CP932).
-- **A schema** beside the file, `<file>.schema.json`, says what a table and its columns
-  are, in the same JSON Schema subset as attributes plus a table `description` and a column
-  `unit`; a declared `type` overrides what the values look like. For a workbook or a SQLite
-  database, the file maps each sheet or table name to its schema:
-  ```json
-  {"description": "主要な財務数値（会社×決算期）",
-   "properties": {"sec_code": {"type": "string", "description": "証券コード"},
-                  "net_sales": {"type": "number", "unit": "円", "description": "売上高"}}}
-  ```
-- **Tables meet documents through attributes.** A column named like a document attribute of
-  the same kb (`sec_code`, or `doc_id` for an attribute stored as `_attr_doc_id`) links its
-  rows to the documents with that value: `table describe` and an agent's `describe_table`
-  name these links, and an agent passes the values it selected to search's `attributes`
-  filter. **Name the linking columns like the attributes**, or the tables stand alone.
-- **Imports follow documents:** `kb sync` reads new and changed files (and those whose
-  schema changed) and drops tables whose files are gone; `kb reindex --rebuild` reads every
-  file again. A location that is missing, or a file that cannot be read, keeps its tables
-  from the last import. The sync summary has a `tables` line.
-- **Queries are read-only and confined:** no file or network access, no extensions, 2 GB
-  of memory and 4 threads, one statement, 30 s.
-
 ## Extraction
 
-The ingestion pipeline is being built piece by piece; the first piece is the table converter.
+The extraction pipeline is being built piece by piece; the first piece is the table converter.
 
 ```sh
 python -m smartrag.extract 見積.xlsx            # each table as TSV, under its sheet and cell range
@@ -841,7 +703,7 @@ embedding:
   uses `${SMARTRAG_EMBED_BASE_URL}` unless the kb names one. A cloud provider's URL is fixed,
   so its key cannot be sent elsewhere. A cloud provider without its key fails before sending anything;
   a GotoAI or custom endpoint without authentication simply gets no Authorization header.
-- **Rate limits** (`kb sync`, `ingest`, `reindex`; on by default, `--adapt-to-rate-limit=false`
+- **Rate limits** (`kb sync`, `reindex`; on by default, `--adapt-to-rate-limit=false`
   turns it off): a 429, or GotoAI's 503 while a model starts, is waited out (`Retry-After`, or
   a backoff doubling from 2 s to 60 s, for up to 10 minutes per request); a request still
   refused after a minute is split in halves, and later ones stay that small; fewer requests
@@ -923,7 +785,7 @@ are in Japanese. So far:
 ## MCP server (agents)
 
 ```sh
-smartrag mcp [--env FILE] [--home DIR] [--allow-kb ID]...     # MCP over stdio; spawned by the MCP host
+smartrag mcp [--env FILE] [--home DIR] [--project N] [--allow-kb ID]...     # MCP over stdio; spawned by the MCP host
 ```
 
 | Tool | Purpose |
@@ -932,12 +794,9 @@ smartrag mcp [--env FILE] [--home DIR] [--allow-kb ID]...     # MCP over stdio; 
 | `describe_sources(kb_id)` | Sources, file types, date range, last sync; each source's attributes and what they mean; the filters `search` accepts |
 | `search(kb_id, query, k, cursor, source, file_type, modified_after, modified_before, attributes, partition_by, top, compact)` | Hybrid search: passages with snippets and citations, never an answer. `attributes` filters on attributes: a value, a list, or `{from, to}`. `partition_by` gives each value's best `top` passages ([Partitioned search](#partitioned-search)); results are then compact unless `compact` is false |
 | `read(kb_id, chunk_id, scope, cursor)` | A passage widened to `neighbors`, its `section` or the `document`, in pages |
-| `list_tables(kb_id)` | The kb's [tables](#tables): name, meaning, rows, columns, file |
-| `describe_table(kb_id, table)` | Columns with type, unit, meaning and profile; links to document attributes; sample rows |
-| `query(kb_id, sql, max_rows)` | One read-only SQL statement: columns, rows (100 by default, 1,000 at most), how many rows it produced, and the tables it read, to cite |
 
-- **Read-only.** Agents never sync, ingest or change a kb.
-- **Agents see only usable kbs:** local, with at least one indexed document or table, built
+- **Read-only.** Agents never sync or change a kb.
+- **Agents see only usable kbs:** local, with at least one indexed document, built
   with the configured model's vector space, and with a description. The set is fixed at startup (it is
   in the server instructions and the `kb_id` enum) and re-checked on every call; any other
   kb id is refused as `not_found`. `--allow-kb` narrows it further.
@@ -947,10 +806,9 @@ smartrag mcp [--env FILE] [--home DIR] [--allow-kb ID]...     # MCP over stdio; 
   gives both.
 - **Agents see every attribute** of a document, as the publisher wrote it (see
   [Attributes](#attributes)).
-- **Table citations** name each table's file: its full path, or its file name only when the
-  kb hides paths.
 - **Embedding endpoint down:** keyword results, with `search_mode` `keyword`. A query waits
   at most 10 s with one retry; after a failure the vector side is skipped for 60 s.
+- Serves the kbs of one project (`--project N`, default 0).
 - Always starts, even with no home or no usable kb. stdout carries only the protocol; logs
   go to stderr at warning level, without query text.
 
@@ -968,10 +826,9 @@ src/smartrag/
   embedding/       provider catalog, resolve, dialects (marking, wire), the HTTP embedder
                    kb/sync.py: the sync
   search/          kb search (hybrid, RRF, paging), kb read and kb describe
-  tables/          table files read and imported into DuckDB at sync; read-only SQL
   agent/           the agent's view: usable kbs, results without paths, fast-failing embedders
   mcp/             MCP server over agent/ (`smartrag mcp`)
   api/             FastAPI app: query routes, ops routes, error shape
   console/         the web console: pages over the core library, sign-in and its guard
-  cli/             `smartrag run` (kb, source, table, provider), `smartrag serve`, `smartrag mcp`
+  cli/             `smartrag run` (kb, source, provider), `smartrag serve`, `smartrag mcp`
 ```

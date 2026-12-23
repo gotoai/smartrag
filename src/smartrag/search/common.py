@@ -25,12 +25,6 @@ class OpenKb:
     kb_dir: Path
     store: SqliteIndex
 
-    @property
-    def origin_column(self) -> str:
-        """`d.origin_path`, or NULL for an index synced before that column existed (a
-        read-only connection cannot add it; the next sync does)."""
-        return "d.origin_path" if self.store.has_column("documents", "origin_path") else "NULL"
-
     def close(self) -> None:
         self.store.close()
 

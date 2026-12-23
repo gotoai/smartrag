@@ -54,7 +54,6 @@ from smartrag.kb.config import (
     ENV_REF,
     MAX_EMBEDDING_PARALLELISM,
 )
-from smartrag.kb.ingest import IngestReport, ingest_files
 from smartrag.kb.models import (
     ChunkSettings,
     EndpointSettings,
@@ -91,26 +90,25 @@ source_app = typer.Typer(help="A kb's sources: the folders `sync` follows.",
                          no_args_is_help=True)
 provider_app = typer.Typer(help="Embedding providers and their models (the catalog).",
                            no_args_is_help=True)
-table_app = typer.Typer(help="A kb's tables: the files and folders of rows `sync` imports.",
-                        no_args_is_help=True)
 run_app.add_typer(kb_app, name="kb")
 run_app.add_typer(source_app, name="source")
-run_app.add_typer(table_app, name="table")
 run_app.add_typer(provider_app, name="provider")
 
 
 @run_app.callback()
 def run_options(
     ctx: typer.Context,
-    home: Path = typer.Option(None, "--home", help="Folder holding all kbs "
+    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs "
                                                    "[default: $SMARTRAG_HOME or ~/.smartrag]"),
+    project: int = typer.Option(0, "--project", min=0, metavar="N",
+                                help="The project the kbs belong to: a non-negative integer."),
     output: OutputFormat = typer.Option(OutputFormat.text, "--format",
                                         help="text for people, json for programs."),
     env_file: Path = typer.Option(None, "--env", metavar="FILE",
                                   help="Read environment variables from this file first; variables already set win."),
 ) -> None:
     load_env_option(env_file)
-    ctx.obj = RunState(home=Home(resolve_home(home)), format=output)
+    ctx.obj = RunState(home=Home(resolve_home(home), project), format=output)
 
 
 def _state(ctx: typer.Context) -> RunState:
@@ -276,7 +274,7 @@ def kb_verify(ctx: typer.Context, kb: str = typer.Option(..., "--kb", help="The 
 
 @kb_app.command("status")
 def kb_status(ctx: typer.Context, kb: str = typer.Option(..., "--kb", help="The kb's id.")) -> None:
-    """Show a kb's settings, sources, sink, index and warnings. Makes no network calls."""
+    """Show a kb's settings, sources, index and warnings. Makes no network calls."""
     state = _state(ctx)
     invoke(state, lambda: state.home.status(kb), _render_kb_status)
 
@@ -298,15 +296,15 @@ def kb_remove(
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
     yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation."),
 ) -> None:
-    """Delete a kb: its config, index and the sink's copies. Original files are untouched."""
+    """Delete a kb: its config and index. The files of its sources are untouched."""
     state = _state(ctx)
 
     def action() -> KbRemoved:
         kb_dir = state.home.kb_dir(kb)
         if not (kb_dir / CONFIG_FILE).is_file():
-            raise NotFound(f"no kb {kb!r} in {state.home.root}", {"kb": kb})
-        confirm(state, yes, f"Delete kb {kb!r} at {kb_dir}, including its index and the "
-                            "files copied into its sink? Original files are not touched.")
+            raise state.home.no_such_kb(kb)
+        confirm(state, yes, f"Delete kb {kb!r} at {kb_dir}, including its index? "
+                            "The files of its sources are not touched.")
         return state.home.remove(kb)
 
     invoke(state, action, _render_kb_removed)
@@ -317,7 +315,7 @@ def kb_sync(
     ctx: typer.Context,
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
     source: str = typer.Option(None, "--source",
-                               help="Sync only this source (or 'sink') [default: all]."),
+                               help="Sync only this source [default: all]."),
     dry_run: bool = typer.Option(False, "--dry-run",
                                  help="List, extract and chunk; embed and write nothing."),
     force: bool = typer.Option(False, "--force",
@@ -369,58 +367,12 @@ def _progress(state: RunState,
     return nullcontext(progress_lines)
 
 
-def _print_report(state: RunState, report: SyncReport | IngestReport,
+def _print_report(state: RunState, report: SyncReport,
                   render: Callable[[Any], str]) -> None:
     if state.format is OutputFormat.json:
         typer.echo(report.model_dump_json())  # one line: the last line of the output
     else:
         typer.echo(render(report))
-
-
-@kb_app.command("ingest")
-def kb_ingest(
-    ctx: typer.Context,
-    paths: list[str] = typer.Argument(..., help="Files, or folders with --recursive=true."),
-    kb: str = typer.Option(..., "--kb", help="The kb's id."),
-    recursive: TrueFalse = typer.Option(TrueFalse.false, "--recursive", case_sensitive=False,
-                                        help="true: ingest the files inside the folders "
-                                             "named."),
-    dry_run: bool = typer.Option(False, "--dry-run",
-                                 help="Report what would be copied and embedded; copy nothing."),
-    exit_with_parent: TrueFalse = typer.Option(TrueFalse.false, "--exit-with-parent",
-                                               case_sensitive=False,
-                                               help="true: stop cleanly when stdin closes."),
-    embedding_parallelism: int = typer.Option(
-        None, "--embedding-parallelism", min=1, max=MAX_EMBEDDING_PARALLELISM, metavar="N",
-        help="Embedding requests in flight at once, each in a worker process; raise it for "
-             "a remote endpoint [default: $SMARTRAG_EMBEDDING_PARALLELISM, else the "
-             "kb's embedding.parallelism]."),
-    adapt_to_rate_limit: TrueFalse = typer.Option(
-        TrueFalse.true, "--adapt-to-rate-limit", case_sensitive=False,
-        help="true: wait out the provider's rate limits (429, or 503 while a model starts): "
-             "back off, honour Retry-After, split requests too big for a per-minute limit, "
-             "keep fewer in flight. false: stop at the first one."),
-) -> None:
-    """Copy files into the kb's sink and index them. The copies are snapshots: later
-    changes to the originals are not picked up (use `source add` to follow a folder).
-
-    Exit codes: as `kb sync`; 3 also when a file was skipped (unsupported, unreadable)."""
-    state = _state(ctx)
-    if exit_with_parent:
-        _stop_when_stdin_closes()
-    try:
-        with _progress(state) as progress:
-            report = ingest_files(state.home, kb, paths, recursive=bool(recursive),
-                                  dry_run=dry_run,
-                                  progress=progress,
-                                  embedding_parallelism=embedding_parallelism,
-                                  adapt_to_rate_limit=bool(adapt_to_rate_limit))
-    except SmartRAGError as err:
-        emit_error(state.format, err)
-        raise typer.Exit(1) from None
-    _print_report(state, report, _render_ingest)
-    code = _sync_exit_code(report.sync) if report.sync is not None else 0
-    raise typer.Exit(code if code else (3 if report.skipped else 0))
 
 
 @kb_app.command("reindex")
@@ -639,7 +591,7 @@ def kb_read(
 @source_app.command("list")
 def source_list(ctx: typer.Context,
                 kb: str = typer.Option(..., "--kb", help="The kb's id.")) -> None:
-    """List a kb's sources, including its sink."""
+    """List a kb's sources."""
     state = _state(ctx)
     invoke(state, lambda: list_sources(state.home, kb), _render_source_list)
 
@@ -712,9 +664,8 @@ def source_remove(
         match = next((s for s in listed.sources if s.id == source), None)
         if match is None:
             raise NotFound(f"kb {kb!r} has no source {source!r}", {"kb": kb, "source": source})
-        if match.kind == "source":
-            confirm(state, yes, f"Remove source {source!r} ({match.root}) from kb {kb!r}, "
-                                "with its documents in the index? Its files are not touched.")
+        confirm(state, yes, f"Remove source {source!r} ({match.root}) from kb {kb!r}, "
+                            "with its documents in the index? Its files are not touched.")
         return remove_source(state.home, kb, source)
 
     invoke(state, action, _render_source_removed)
@@ -724,7 +675,7 @@ def source_remove(
 def source_test(
     ctx: typer.Context,
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
-    source: str = typer.Option(..., "--source", help="The source's id (or 'sink')."),
+    source: str = typer.Option(..., "--source", help="The source's id."),
     sample: int = typer.Option(10, "--sample", min=0, max=1000,
                                help="How many matching paths to list."),
 ) -> None:
@@ -732,142 +683,6 @@ def source_test(
     state = _state(ctx)
     invoke(state, lambda: test_source(state.home, kb, source, sample=sample),
            _render_source_test, failed=lambda report: not report.ok)
-
-
-# --- text rendering ------------------------------------------------------------------
-
-
-# --- table -------------------------------------------------------------------------
-
-
-@table_app.command("add")
-def table_add(
-    ctx: typer.Context,
-    location: str = typer.Argument(..., help="A file or folder of tables (CSV, TSV, Excel, "
-                                             "SQLite): a path or a file:// URI."),
-    kb: str = typer.Option(..., "--kb", help="The kb's id."),
-    allow_missing: TrueFalse = typer.Option(TrueFalse.false, "--allow-missing",
-                                            case_sensitive=False,
-                                            help="true: accept a path that does not exist now "
-                                                 "(e.g. a share that is not mounted)."),
-) -> None:
-    """Register a file or folder of tables; the next `kb sync` imports it."""
-    from smartrag.tables.manage import add_table
-
-    state = _state(ctx)
-    invoke(state, lambda: add_table(state.home, kb, location,
-                                    allow_missing=bool(allow_missing)),
-           lambda r: f"Added table location {r.uri} to kb {r.kb!r}; {r.note}.")
-
-
-@table_app.command("remove")
-def table_remove(
-    ctx: typer.Context,
-    location: str = typer.Argument(..., help="The location as it was added."),
-    kb: str = typer.Option(..., "--kb", help="The kb's id."),
-    yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation."),
-) -> None:
-    """Unregister a table location and drop its tables. Its files are not touched."""
-    from smartrag.tables.manage import remove_table
-
-    state = _state(ctx)
-
-    def action() -> Any:
-        confirm(state, yes, f"Remove table location {location} and its tables from kb {kb!r}?")
-        return remove_table(state.home, kb, location)
-
-    invoke(state, action, lambda r: f"Removed table location {r.uri} from kb {r.kb!r}"
-           + (f"; dropped {len(r.tables_removed)} tables: {', '.join(r.tables_removed)}."
-              if r.tables_removed else "."))
-
-
-@table_app.command("list")
-def table_list(ctx: typer.Context, kb: str = typer.Option(..., "--kb", help="The kb's id.")
-               ) -> None:
-    """List a kb's table locations and the tables the last sync imported from them."""
-    from smartrag.tables.manage import list_tables
-
-    state = _state(ctx)
-    invoke(state, lambda: list_tables(state.home, kb), _render_table_list)
-
-
-def _render_table_list(result: Any) -> str:
-    if not result.entries and not result.tables:
-        return (f"kb {result.kb!r} has no table locations; add one with "
-                "`smartrag run table add`.")
-    lines: list[str] = []
-    by_name = {t.name: t for t in result.tables}
-    for entry in result.entries:
-        lines.append(entry.uri + ("" if entry.exists else "  (missing)"))
-        if not entry.tables:
-            lines.append("  (nothing imported yet: run `kb sync`)")
-        for name in entry.tables:
-            t = by_name[name]
-            lines.append(f"  {t.name}  {t.rows:,} rows, {len(t.columns)} columns  "
-                         f"from {t.original}")
-    return "\n".join(lines)
-
-
-@table_app.command("describe")
-def table_describe(
-    ctx: typer.Context,
-    name: str = typer.Argument(..., help="The table's name, as `table list` gives it."),
-    kb: str = typer.Option(..., "--kb", help="The kb's id."),
-) -> None:
-    """Show a table as an agent's describe_table sees it: each column's type, unit and
-    meaning, its profile, the columns that link to document attributes, and a few rows."""
-    from smartrag.tables.query import describe_table
-
-    state = _state(ctx)
-    invoke(state, lambda: describe_table(state.home, kb, name), _render_table_described)
-
-
-def _render_table_described(d: Any) -> str:
-    lines = [f"table      {d.name}", f"from       {d.file}" + (f" › {d.sheet}" if d.sheet else ""),
-             f"rows       {d.rows:,}", f"imported   {d.imported_at}"]
-    if d.description:
-        lines.append(f"meaning    {d.description}")
-    linked = {link.column: link.attribute for link in d.links}
-    rows = [[c.name + (f" ({c.original})" if c.original != c.name else ""),
-             c.type + (f" [{c.unit}]" if c.unit else ""), c.nulls, c.distinct,
-             c.min, c.max,
-             (f"→ attribute {linked[c.name]}; " if c.name in linked else "")
-             + (c.description or "")]
-            for c in d.columns]
-    lines += ["", table(["COLUMN", "TYPE", "NULLS", "DISTINCT", "MIN", "MAX", "MEANING"], rows)]
-    if d.sample:
-        lines += ["", "sample", table([c.name for c in d.columns], d.sample)]
-    if d.warnings:
-        lines += ["", "warnings", bullets(d.warnings)]
-    return "\n".join(lines)
-
-
-@kb_app.command("query")
-def kb_query(
-    ctx: typer.Context,
-    kb: str = typer.Option(..., "--kb", help="The kb's id."),
-    sql: str = typer.Option(..., "--sql", help="One read-only SQL statement (DuckDB)."),
-    max_rows: int = typer.Option(100, "--max-rows", help="Rows to show, 1-1000."),
-) -> None:
-    """Run read-only SQL over a kb's tables. The tables' names are in `table list`."""
-    from smartrag.tables.query import query_tables
-
-    state = _state(ctx)
-    invoke(state, lambda: query_tables(state.home, kb, sql, max_rows=max_rows),
-           _render_query)
-
-
-def _render_query(result: Any) -> str:
-    header = [c.name for c in result.columns]
-    lines = [table(header, result.rows)] if header else []
-    lines.append("")
-    lines.append(f"{result.row_count:,} rows" + (f", first {len(result.rows):,} shown"
-                                                if result.truncated else "")
-                 + f" in {result.took_ms} ms")
-    for t in result.tables:
-        lines.append(f"from {t.name}: {t.file}" + (f" › {t.sheet}" if t.sheet else "")
-                     + f", imported {t.imported_at}")
-    return "\n".join(lines)
 
 
 # --- provider ----------------------------------------------------------------------
@@ -878,6 +693,9 @@ def provider_list_command(ctx: typer.Context) -> None:
     """List the embedding providers and models a kb can use. Makes no network calls."""
     state = _state(ctx)
     invoke(state, provider_list, _render_provider_list)
+
+
+# --- text rendering ------------------------------------------------------------------
 
 
 def _render_provider_list(result: ProviderList) -> str:
@@ -904,14 +722,15 @@ def _render_kb_verified(result: KbVerified) -> str:
 
 
 def _render_kb_list(result: KbList) -> str:
+    where = result.home if result.home_exists else f"{result.home} (does not exist yet)"
     if not result.kbs:
-        where = result.home if result.home_exists else f"{result.home} (does not exist yet)"
-        return f"No kbs in {where}.\nCreate one: smartrag run kb new --kb <id>"
+        return (f"No kbs in project {result.project} of {where}.\n"
+                "Create one: smartrag run kb new --kb <id>")
     rows = []
     for item in result.kbs:
         status = item.status if item.error is None else f"{item.status}: {item.error}"
         rows.append([item.kb, item.title, item.kind, item.sources, status])
-    return f"home: {result.home}\n\n" + table(["KB", "TITLE", "KIND", "SOURCES", "STATUS"], rows)
+    return f"home: {result.home}\nproject: {result.project}\n\n" + table(["KB", "TITLE", "KIND", "SOURCES", "STATUS"], rows)
 
 
 def _render_kb_created(result: KbCreated) -> str:
@@ -949,7 +768,6 @@ def _render_kb_status(result: KbStatus) -> str:
             ["model", result.embedding.model_profile_id if result.embedding else None],
             ["vecspace", result.embedding.vector_space if result.embedding else None],
             ["sources", result.sources],
-            ["sink", f"{result.sink_files or 0} files, {human_bytes(result.sink_bytes or 0)}"],
             ["index", _index_line(index)],
         ]
     rows += [["lock", lock], ["env", env]]
@@ -983,11 +801,7 @@ def _render_kb_described(result: Any) -> str:
     lines += ["", "description"] + ([f"  {line}" for line in description.splitlines()]
                                     if description else ["  (none)"])
     for source in result.sources:
-        if source.source == "sink" and not source.documents:
-            continue
-        lines += ["", f"source {source.source}"]
-        if source.uri:
-            lines.append(f"  location    {source.uri}")
+        lines += ["", f"source {source.source}", f"  location    {source.uri}"]
         types = ", ".join(f"{t} {n:,}" for t, n in source.file_types.items())
         dates = (f"; modified {source.modified_from} to {source.modified_to}"
                  if source.modified_from else "")
@@ -995,8 +809,7 @@ def _render_kb_described(result: Any) -> str:
                      + dates)
         a = source.attributes
         if a is None:
-            lines.append("  attributes  none" + (" (no attributes folder at the last sync)"
-                                                 if source.uri else ""))
+            lines.append("  attributes  none (no attributes folder at the last sync)")
             continue
         lines.append(f"  attributes  {a.rows:,} rows from {a.folder}, applied {a.applied_at}")
         width = max((len(k.name) for k in a.keys), default=0)
@@ -1011,14 +824,6 @@ def _render_kb_described(result: Any) -> str:
             elif values:
                 lines.append(f"    {'':<{width}}  {'':<9}  {len(values)} values "
                              "(listed with --format json)")
-    if result.tables:
-        lines += ["", "tables"]
-        for t in result.tables:
-            lines.append(f"  {t.name}  {t.rows:,} rows, {len(t.columns)} columns, from "
-                         f"{t.path}" + (f" › {t.sheet}" if t.sheet else ""))
-            if t.description:
-                lines.append(f"    {t.description}")
-        lines.append("  (columns: `smartrag run table describe`; SQL: `smartrag run kb query`)")
     return "\n".join(lines)
 
 
@@ -1037,21 +842,14 @@ def _index_line(index: object) -> str:
 
 def _render_kb_removed(result: KbRemoved) -> str:
     parts = [f"Deleted kb {result.kb!r} ({result.path})."]
-    details = []
     if result.index_deleted:
-        details.append("its index")
-    if result.sink_files_deleted:
-        details.append(f"{result.sink_files_deleted} files copied into its sink")
-    if details:
-        parts.append("Removed " + " and ".join(details) + ".")
-    if result.kept_sink:
-        parts.append(f"Its sink outside the kb folder was kept: {result.kept_sink}")
-    parts.append("Original files were not touched.")
+        parts.append("Removed its index.")
+    parts.append("The files of its sources were not touched.")
     return " ".join(parts)
 
 
 _OPERATION_TITLES = {"sync": "Synced", "reindex-stale": "Re-processed stale documents of",
-                     "reindex-rebuild": "Rebuilt the index of", "ingest": "Synced the sink of"}
+                     "reindex-rebuild": "Rebuilt the index of"}
 
 
 def _render_sync(r: SyncReport) -> str:
@@ -1096,7 +894,6 @@ def _render_sync(r: SyncReport) -> str:
         lines.append(f"source     {s.source}: {s.files} files{state}"
                      + (f", {s.removed} removed" if s.removed else "") + note)
     lines += _attributes_lines(r)
-    lines += _tables_lines(r)
     if r.issues:
         lines.append("problems")
         lines += [f"  {i.status}: {i.source}/{i.path}: {i.reason}" for i in r.issues[:20]]
@@ -1106,24 +903,6 @@ def _render_sync(r: SyncReport) -> str:
     if r.report_path:
         lines.append(f"report     {r.report_path}")
     return "\n".join(lines)
-
-
-def _tables_lines(r: SyncReport) -> list[str]:
-    lines: list[str] = []
-    counts: dict[str, int] = {}
-    for t in r.tables:
-        counts[t.status] = counts.get(t.status, 0) + 1
-    if counts:
-        order = ("added", "updated", "unchanged", "removed", "kept", "skipped")
-        lines.append("tables     " + ("(would be) " if r.dry_run else "")
-                     + ", ".join(f"{counts[s]} {s}" for s in order if s in counts))
-    for t in r.tables:
-        if t.status in ("added", "updated") or t.warnings:
-            lines.append(f"           {t.name} ({t.original}): {t.status}"
-                         + (f", {t.rows:,} rows, {t.columns} columns"
-                            if t.status in ("added", "updated") else ""))
-            lines += [f"             {w}" for w in t.warnings]
-    return lines
 
 
 def _attributes_lines(r: SyncReport) -> list[str]:
@@ -1186,8 +965,7 @@ def _render_search(r: KbSearchResponse) -> str:
             _pages(c.page, c.page_end), c.location or "", " > ".join(c.heading_path)) if part)
         lines.append(f"{lead}{hit.title}  {where}".rstrip() + f"    [{sides}]")
         lines.append(f"   {hit.snippet}")
-        where_from = f"sink, from {c.origin_path}" if c.origin_path else f"{c.source_id}/{c.path}"
-        lines.append(f"   {where_from} · chunk {hit.chunk_id}")
+        lines.append(f"   {c.source_id}/{c.path} · chunk {hit.chunk_id}")
         if c.link:
             lines.append(f"   {c.link}")
         if hit.attributes:
@@ -1227,36 +1005,13 @@ def _render_read(r: KbReadResponse) -> str:
     return "\n".join(lines)
 
 
-def _render_ingest(r: IngestReport) -> str:
-    verb = {"copied": "copied", "would_copy": "would copy", "already": "already in the sink",
-            "skipped": "skipped"}
-    lines = [f"{'Dry run: ' if r.dry_run else ''}ingest into kb {r.kb!r}"]
-    for item in r.files[:50]:
-        reason = f" ({item.reason})" if item.reason and item.status == "skipped" else ""
-        lines.append(f"  {verb[item.status]}: {item.path}{reason}")
-    if len(r.files) > 50:
-        lines.append(f"  ... and {len(r.files) - 50} more")
-    to_copy = len(r.files) - r.already - r.skipped if r.dry_run else r.copied
-    lines.append(f"files      {to_copy} {'to copy' if r.dry_run else 'copied'} "
-                 f"({human_bytes(r.bytes_copied)}), {r.already} already in the sink, "
-                 f"{r.skipped} skipped")
-    if r.dry_run:
-        lines.append(f"chunks     about {r.chunks_estimated:,} "
-                     f"(about {r.tokens_estimated:,} tokens to embed)")
-    if r.sync is not None:
-        lines.append(_render_sync(r.sync))
-    if r.copied or r.dry_run:
-        lines.append(r.note)
-    return "\n".join(lines)
-
-
 def _render_source_list(result: SourceList) -> str:
     rows = []
     for item in result.sources:
         root = item.root if item.root_exists else f"{item.root} (missing)"
-        rows.append([item.id, item.kind, root, "yes" if item.recursive else "no",
+        rows.append([item.id, root, "yes" if item.recursive else "no",
                      ", ".join(item.include), ", ".join(item.exclude), item.documents])
-    return (table(["ID", "KIND", "ROOT", "RECURSIVE", "INCLUDE", "EXCLUDE", "DOCUMENTS"], rows)
+    return (table(["ID", "ROOT", "RECURSIVE", "INCLUDE", "EXCLUDE", "DOCUMENTS"], rows)
             + "\n\nAlways skipped: " + ", ".join(result.builtin_exclude))
 
 

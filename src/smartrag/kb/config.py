@@ -7,7 +7,7 @@ rather than leaving them to whoever edits the file:
   `remote.token` are rejected if they hold anything else, so a key pasted into the file
   fails loudly instead of sitting in plain text in the user's home.
 * **A remote kb is one hop and nothing more.** `kind: remote` carries an endpoint, the
-  kb's id on that server and a token reference; it has no sources, no sink, no store and
+  kb's id on that server and a token reference; it has no sources, no store and
   no field through which a further hop could be expressed. Unknown keys are refused, so
   such a field cannot be added by hand either.
 * **Remote kbs use TLS**, except on a loopback address, where plain HTTP is allowed for
@@ -37,7 +37,6 @@ from smartrag.errors import ConfigError
 
 CONFIG_FILE = "config.yaml"
 CONFIG_VERSION = 1
-SINK_ID = "sink"
 DEFAULT_PROVIDER = "gotoai"
 DEFAULT_MODEL = "ruri-v3-310m@8k"
 """What `kb new` writes when no provider and model are given."""
@@ -213,17 +212,7 @@ class SourceConfig(_Strict):
     @field_validator("id")
     @classmethod
     def _valid_id(cls, value: str) -> str:
-        check_id(value, "source id")
-        if value == SINK_ID:
-            raise ValueError(f"source id {SINK_ID!r} is reserved for the kb's sink")
-        return value
-
-
-class TableEntryConfig(_Strict):
-    """A file or folder of tables that `sync` imports (`smartrag.tables`). Identified by its
-    location: agents see the tables, never the entry."""
-
-    uri: str
+        return check_id(value, "source id")
 
 
 class RemoteConfig(_Strict):
@@ -282,9 +271,7 @@ class KbConfig(_Strict):
     kind: Literal["local", "remote"] = "local"
     embedding: EmbeddingConfig | None = None
     chunk: ChunkConfig | None = None
-    sink: str | None = None
     sources: list[SourceConfig] = Field(default_factory=list)
-    tables: list[TableEntryConfig] = Field(default_factory=list)
     remote: RemoteConfig | None = None
     agent: AgentConfig = Field(default_factory=AgentConfig)
 
@@ -316,28 +303,21 @@ class KbConfig(_Strict):
                     f"chunk.max_tokens {self.chunk.max_tokens} with its OPath "
                     f"({self.chunk.max_embed_tokens} tokens) is over the embedding model's "
                     f"input limit of {limit} tokens")
-            if self.sink is None:
-                self.sink = SINK_ID
             seen: set[str] = set()
             for source in self.sources:
                 if source.id in seen:
                     raise ValueError(f"source id {source.id!r} appears twice")
                 seen.add(source.id)
-            uris = [entry.uri for entry in self.tables]
-            if len(uris) != len(set(uris)):
-                raise ValueError("a table location appears twice under `tables`")
         else:
             if self.remote is None:
                 raise ValueError("a remote kb needs a `remote` section")
-            extra = [name for name in ("embedding", "chunk", "sink")
+            extra = [name for name in ("embedding", "chunk")
                      if getattr(self, name) is not None]
             if self.sources:
                 extra.append("sources")
-            if self.tables:
-                extra.append("tables")
             if extra:
                 raise ValueError(
-                    f"a remote kb's sources, sink and embedding are managed by its server; "
+                    f"a remote kb's sources and embedding are managed by its server; "
                     f"remove: {', '.join(extra)}")
         return self
 
@@ -505,9 +485,6 @@ class ConfigDocument:
                                     "parallelism: embedding requests in flight at once "
                                     "during sync; raise it for a remote endpoint.")
             data["chunk"] = CommentedMap(model.chunk.model_dump(mode="json"))
-            data["sink"] = model.sink
-            data.yaml_set_comment_before_after_key(
-                "sink", before="Files copied in by `kb ingest`; the kb owns them.")
             data["sources"] = _block_seq([_source_map(s) for s in model.sources])
             data.yaml_set_comment_before_after_key(
                 "sources", before="Folders `kb sync` follows. Edit with `smartrag run source "
@@ -562,28 +539,6 @@ class ConfigDocument:
                                                                    exclude_none=True))
         if chunk is not None:
             self.data["chunk"] = CommentedMap(chunk.model_dump(mode="json"))
-        self._revalidate()
-
-    def add_table(self, entry: TableEntryConfig) -> None:
-        tables = self.data.get("tables")
-        if not isinstance(tables, CommentedSeq):
-            tables = _block_seq([])
-            self.data["tables"] = tables
-            self.data.yaml_set_comment_before_after_key(
-                "tables", before="Files and folders of tables `kb sync` imports. Edit with "
-                                 "`smartrag run table add|remove`, or by hand.")
-        elif not tables:
-            tables.fa.set_block_style()
-        tables.append(CommentedMap([("uri", entry.uri)]))
-        self._revalidate()
-
-    def remove_table(self, uri: str) -> None:
-        tables = self.data.get("tables")
-        if isinstance(tables, CommentedSeq):
-            for index, item in enumerate(tables):
-                if isinstance(item, dict) and item.get("uri") == uri:
-                    del tables[index]
-                    break
         self._revalidate()
 
     def remove_source(self, source_id: str) -> None:

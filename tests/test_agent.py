@@ -113,7 +113,7 @@ def test_search_and_read_carry_the_full_path(agent_home, tmp_path):
     assert read.chunks and len(read.chunks) == read.total_chunks
     assert read.citation.file_path == full
     for model in (r, read):
-        assert not _keys(model.model_dump()) & {"path", "origin_path", "rel_path", "uri"}
+        assert not _keys(model.model_dump()) & {"path", "rel_path", "uri"}
         assert "C:\\" not in model.model_dump_json()  # a title is still never a path
 
 

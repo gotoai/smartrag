@@ -1,7 +1,5 @@
 """`kb describe`: what a kb holds, as its owner sees it.
 
-Tables, when it has any, follow its sources: each with its file, rows and columns.
-
 The kb's basics (as `kb status` gives them), then per source: where it is, its documents
 by file type and date, and its attributes as the last sync applied them: the folder they
 came from, each key with its type, format, meaning and, for a string or boolean key with
@@ -17,14 +15,11 @@ from pydantic import BaseModel, Field
 
 from smartrag.index import SqliteIndex
 from smartrag.kb.attributes import attributes_dir
-from smartrag.kb.config import SINK_ID
 from smartrag.kb.home import INDEX_FILE, Home
 from smartrag.kb.models import KbStatus
 from smartrag.kb.uris import uri_to_path
 from smartrag.search.attributes import FilterableKey, key_values
 from smartrag.search.models import Scalar
-from smartrag.tables.models import TableMeta
-from smartrag.tables.store import read_meta
 
 
 class AttributeKey(BaseModel):
@@ -47,7 +42,7 @@ class SourceAttributes(BaseModel):
 
 class SourceDescription(BaseModel):
     source: str
-    uri: str | None = Field(default=None, description="None for the sink.")
+    uri: str
     documents: int
     file_types: dict[str, int] = Field(default_factory=dict)
     modified_from: str | None = None
@@ -59,8 +54,6 @@ class SourceDescription(BaseModel):
 class KbDescribed(BaseModel):
     status: KbStatus = Field(description="The kb's basics, as `kb status` gives them.")
     sources: list[SourceDescription] = Field(default_factory=list)
-    tables: list[TableMeta] = Field(default_factory=list, description="The tables the last "
-                                    "sync imported (`smartrag.tables`).")
 
 
 def describe_kb(home: Home, kb_id: str) -> KbDescribed:
@@ -69,24 +62,23 @@ def describe_kb(home: Home, kb_id: str) -> KbDescribed:
     if status.kind != "local":
         return described
     config = home.load(kb_id)
-    described.tables = read_meta(home.kb_dir(kb_id)).tables
     index = home.kb_dir(kb_id) / INDEX_FILE
     store = SqliteIndex.open(index, readonly=True) if index.is_file() else None
     try:
         counts = _documents(store) if store is not None else {}
         applied = store.attribute_sets() if store is not None else {}
-        for source in [*config.sources, None]:
-            source_id = source.id if source is not None else SINK_ID
+        for source in config.sources:
+            source_id = source.id
             types = counts.get(source_id, {})
             entry = SourceDescription(
-                source=source_id, uri=source.uri if source is not None else None,
+                source=source_id, uri=source.uri,
                 documents=sum(n for n, _first, _last in types.values()),
                 file_types={t: n for t, (n, _first, _last) in types.items()},
                 modified_from=_day(min((f for _n, f, _l in types.values() if f), default=None)),
                 modified_to=_day(max((last for _n, _f, last in types.values() if last),
                                      default=None)))
             attribute_set = applied.get(source_id)
-            if attribute_set is not None and store is not None and source is not None:
+            if attribute_set is not None and store is not None:
                 root = uri_to_path(source.uri)
                 properties = attribute_set.schema.get("properties", {})
                 entry.attributes = SourceAttributes(

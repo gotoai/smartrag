@@ -1,4 +1,4 @@
-"""The progress of `kb sync` (and of `ingest` and `reindex`, which run a sync) in text mode.
+"""The progress of `kb sync` (and of `reindex`, which runs a sync) in text mode.
 
 On a terminal: one line on stderr, redrawn every `interval` seconds even while a single
 large document is being embedded, so the clock never looks stuck:

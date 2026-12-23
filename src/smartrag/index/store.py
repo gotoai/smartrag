@@ -61,7 +61,6 @@ CREATE TABLE IF NOT EXISTS documents (
     pages            INTEGER,
     chunk_count      INTEGER NOT NULL DEFAULT 0,
     indexed_at       TEXT NOT NULL,
-    origin_path      TEXT,
     UNIQUE (source_id, rel_path)
 );
 CREATE TABLE IF NOT EXISTS contents (
@@ -126,8 +125,6 @@ class DocumentRow:
     pages: int | None
     chunk_count: int
     indexed_at: str
-    origin_path: str | None = None
-    """For a file ingested into the sink: where it was copied from."""
 
 
 @dataclass
@@ -171,20 +168,11 @@ class IndexStats(BaseModel):
     last_indexed_at: str | None
 
 
-#: Columns added after an index may already exist: added in place on the next write.
-_ADDED_COLUMNS = {"documents": [("origin_path", "TEXT")]}
-
-
 #: Tables an earlier smartrag created and this one no longer reads: dropped on a write.
 _DROPPED_TABLES = ("manifest_rows", "manifests")
 
 
-def _add_missing_columns(connection: sqlite3.Connection) -> None:
-    for table, columns in _ADDED_COLUMNS.items():
-        present = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-        for name, kind in columns:
-            if name not in present:
-                connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+def _drop_old_tables(connection: sqlite3.Connection) -> None:
     for table in _DROPPED_TABLES:
         connection.execute(f"DROP TABLE IF EXISTS {table}")
     connection.commit()
@@ -243,7 +231,7 @@ class SqliteIndex:
         if not readonly:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(_SCHEMA)
-            _add_missing_columns(connection)
+            _drop_old_tables(connection)
             path.chmod(0o600)  # the index holds the full extracted text of the documents
             index = cls(connection, path)
             if index.meta("schema_version") is None:
@@ -265,9 +253,6 @@ class SqliteIndex:
         read-only connection cannot create it, and the next write does."""
         return self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND "
                                "name = ?", (table,)).fetchone() is not None
-
-    def has_column(self, table: str, column: str) -> bool:
-        return any(row[1] == column for row in self.db.execute(f"PRAGMA table_info({table})"))
 
     def checkpoint(self) -> None:
         """Fold the write-ahead log into the database file, leaving the log empty."""
@@ -345,18 +330,17 @@ class SqliteIndex:
             self.db.execute(
                 "INSERT INTO documents (doc_id, source_id, rel_path, uri, file_type, size, "
                 "mtime_ns, content_hash, pipeline_version, status, reason, title, pages, "
-                "chunk_count, indexed_at, origin_path) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "chunk_count, indexed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (doc_id) DO UPDATE SET uri = excluded.uri, "
                 "file_type = excluded.file_type, size = excluded.size, "
                 "mtime_ns = excluded.mtime_ns, content_hash = excluded.content_hash, "
                 "pipeline_version = excluded.pipeline_version, status = excluded.status, "
                 "reason = excluded.reason, title = excluded.title, pages = excluded.pages, "
-                "chunk_count = excluded.chunk_count, indexed_at = excluded.indexed_at, "
-                "origin_path = excluded.origin_path",
+                "chunk_count = excluded.chunk_count, indexed_at = excluded.indexed_at",
                 (doc.doc_id, doc.source_id, doc.rel_path, doc.uri, doc.file_type, doc.size,
                  doc.mtime_ns, doc.content_hash, doc.pipeline_version, doc.status, doc.reason,
-                 doc.title, doc.pages, len(chunks), doc.indexed_at, doc.origin_path))
+                 doc.title, doc.pages, len(chunks), doc.indexed_at))
             for chunk in chunks:
                 cursor = self.db.execute(
                     "INSERT INTO chunks (chunk_id, doc_id, ordinal, start, end, prefix, "

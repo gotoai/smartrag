@@ -1,6 +1,6 @@
 """`kb sync`: bring a kb's index in line with its sources.
 
-For each source (and the sink):
+For each source:
 
 1. **List** every file, the way `source test` walks.
    Then read each source's **attributes** folder (`<folder>.attributes/`, beside the
@@ -65,14 +65,13 @@ from smartrag.extract.units import EXTRACTOR_VERSION, Extracted, extract
 from smartrag.index import LEXIFY_VERSION, SqliteIndex, lexify
 from smartrag.index.store import ChunkRow, DocumentRow, unpack_vector
 from smartrag.kb.attributes import normalize_path, sync_attributes
-from smartrag.kb.config import MAX_EMBEDDING_PARALLELISM, SINK_ID, KbConfig
+from smartrag.kb.config import MAX_EMBEDDING_PARALLELISM, KbConfig
 from smartrag.kb.embed_pool import EmbedPool
 from smartrag.kb.home import INDEX_FILE, Home
 from smartrag.kb.lock import kb_lock
 from smartrag.kb.models import SourceSync, SyncIssue, SyncReport
 from smartrag.kb.runs import free_report_path, record_run
 from smartrag.kb.sources import (
-    SINK_SIDECAR,
     ListedFile,
     Listing,
     SyncTarget,
@@ -325,16 +324,14 @@ class _Run:
             file_type=listed.path.suffix.lower().lstrip(".") or "",
             size=listed.size, mtime_ns=listed.mtime_ns, content_hash=content_hash,
             pipeline_version=self.version, status=status, reason=reason, title=title,
-            pages=pages, chunk_count=0, indexed_at=_now(),
-            origin_path=_origin_of(listed.path) if target.source == SINK_ID else None)
+            pages=pages, chunk_count=0, indexed_at=_now())
 
     def _index(self, target: SyncTarget, listed: ListedFile, old: DocumentRow | None,
                content_hash: str, extracted: Extracted) -> tuple[str, int] | None:
         assert self.config.chunk is not None
         text, chunks = chunk_units(extracted.units, self.config.chunk)
         doc_id = doc_id_for(target.source, listed.rel)
-        origin = _origin_of(listed.path) if target.source == SINK_ID else None
-        rows = self._chunk_rows(doc_id, origin or listed.rel, chunks)
+        rows = self._chunk_rows(doc_id, listed.rel, chunks)
         self.report.tokens_estimated += sum(chunk.tokens for chunk in chunks)
         status = "updated" if old is not None else "added"
         document = self._row(target, listed, content_hash, "ok", None, extracted.title,
@@ -440,8 +437,8 @@ class _Run:
 
     def _chunk_rows(self, doc_id: str, searchable_path: str,
                     chunks: list[Chunk]) -> list[ChunkRow]:
-        """`searchable_path` is the relative path, or for an ingested copy the place it was
-        copied from: folder names carry the user's own taxonomy."""
+        """`searchable_path` is the relative path: folder names carry the user's own
+        taxonomy."""
         rows: list[ChunkRow] = []
         occurrences: dict[str, int] = {}
         path_text = lexify(_PATH_SEPARATORS.sub(" ", searchable_path))
@@ -480,17 +477,16 @@ class _Run:
 
 def sync_kb(home: Home, kb_id: str, *, source: str | None = None, dry_run: bool = False,
             force: bool = False, only_stale: bool = False, embedder: Embedder | None = None,
-            progress: Progress | None = None, operation: str | None = None,
+            progress: Progress | None = None,
             embedding_parallelism: int | None = None,
             adapt_to_rate_limit: bool = True, gate: Gate | None = None) -> SyncReport:
     """Sync a kb. `only_stale` (for `kb reindex --refresh-stale-only`) re-processes only documents built
-    by an older pipeline version: no new files, no removals. `operation` labels the run's
-    report when another command runs the sync (`kb ingest`). `embedding_parallelism`
+    by an older pipeline version: no new files, no removals. `embedding_parallelism`
     overrides the config's `embedding.parallelism` for this run. `adapt_to_rate_limit`
     waits out rate limits instead of stopping the run. `gate` is called between documents
     and may block to pause the run (`Gate`)."""
     config, targets, report = _prepare(home, kb_id, source, dry_run,
-                                       operation or ("reindex-stale" if only_stale else "sync"),
+                                       "reindex-stale" if only_stale else "sync",
                                        embedding_parallelism, adapt_to_rate_limit)
     kb_dir = home.kb_dir(kb_id)
     index_path = kb_dir / INDEX_FILE
@@ -503,30 +499,13 @@ def sync_kb(home: Home, kb_id: str, *, source: str | None = None, dry_run: bool 
         finally:
             if store is not None:
                 store.close()
-        if source is None:
-            sync_kb_tables(config, kb_dir, report, dry_run=True, only_stale=only_stale)
         return _finish(report, started, None)
     with kb_lock(kb_dir, "kb reindex --refresh-stale-only" if only_stale else "kb sync"):
         report.created_index = not index_path.is_file()
         sync_into(home, config, index_path, report, targets, source, force=force,
                   only_stale=only_stale, embedder=embedder, progress=progress, gate=gate)
         refresh_after_write(index_path, kb_dir / "cache", report.vector_space)
-        if source is None and not report.interrupted:
-            sync_kb_tables(config, kb_dir, report, only_stale=only_stale)
         return _finish(report, started, kb_dir / "runs")
-
-
-def sync_kb_tables(config: KbConfig, kb_dir: Path, report: SyncReport, *,
-                   dry_run: bool = False, force: bool = False, only_stale: bool = False) -> None:
-    """Import the kb's tables after its documents: they need no embedding, so a sync
-    stopped by the embedding endpoint still brings its tables up to date."""
-    from smartrag.tables.store import sync_tables
-
-    try:
-        report.tables = sync_tables(config, kb_dir, dry_run=dry_run, force=force,
-                                    only_stale=only_stale)
-    except SmartRAGError as exc:
-        report.error = (f"{report.error}; " if report.error else "") + f"tables: {exc.message}"
 
 
 PARALLELISM_ENV = "SMARTRAG_EMBEDDING_PARALLELISM"
@@ -572,7 +551,7 @@ def _prepare(home: Home, kb_id: str, source: str | None, dry_run: bool, operatio
                         embedding_parallelism=embedding_parallelism_setting(
                             embedding_parallelism, config),
                         adapt_to_rate_limit=adapt_to_rate_limit)
-    return config, sync_targets(home, config, source), report
+    return config, sync_targets(config, source), report
 
 
 def sync_into(home: Home, config: KbConfig, index_path: Path, report: SyncReport,
@@ -588,7 +567,6 @@ def sync_into(home: Home, config: KbConfig, index_path: Path, report: SyncReport
     spec = resolve(config.embedding)
     if embedder is None:
         embedder = open_embedder(config.embedding, adaptive=report.adapt_to_rate_limit)
-    home.sink_dir(config).mkdir(mode=0o700, parents=True, exist_ok=True)
     store = SqliteIndex.open(index_path)
     try:
         if first_generation is not None and store.generation() < first_generation:
@@ -638,13 +616,12 @@ def _execute(run: _Run, targets: list[SyncTarget], source: str | None) -> None:
         # Every source is listed before any is processed, so `plan` can give the total.
         listings = [(target, run.list_target(target)) for target in targets]
         for target, listing in listings:
-            if target.source != SINK_ID:
-                run.apply_attributes(target, listing)
+            run.apply_attributes(target, listing)
         run._emit(event="plan", files=sum(len(listing.files) for _t, listing in listings))
         for target, listing in listings:
             run.sync_target(target, listing)
         if source is None and not run.only_stale:
-            run.sweep_removed_sources({s.id for s in run.config.sources} | {SINK_ID})
+            run.sweep_removed_sources({s.id for s in run.config.sources})
     except EmbedderUnavailable as exc:
         report.error = exc.message
     except KeyboardInterrupt:
@@ -654,15 +631,6 @@ def _execute(run: _Run, targets: list[SyncTarget], source: str | None) -> None:
             run.pool.close()  # requests still in flight are abandoned
         report.timings_ms = run.timings
 
-
-def _origin_of(path: Path) -> str | None:
-    """Where an ingested copy came from, as recorded beside it by `kb ingest`."""
-    try:
-        data = json.loads((path.parent / SINK_SIDECAR).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    origin = data.get("origin_path") if isinstance(data, dict) else None
-    return origin if isinstance(origin, str) else None
 
 
 def _finish(report: SyncReport, started: float, runs_dir: Path | None) -> SyncReport:

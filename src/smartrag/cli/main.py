@@ -40,7 +40,7 @@ def _is_loopback(host: str) -> bool:
 
 @app.command()
 def serve(
-    home: Path = typer.Option(None, "--home", help="Folder holding all kbs "
+    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs "
                                                    "[default: $SMARTRAG_HOME or ~/.smartrag]"),
     host: str = typer.Option(None, help="Loopback bind address for both servers: 127.0.0.1, "
                                         "::1 or localhost [default: $SMARTRAG_HOST or 127.0.0.1]"),
@@ -58,7 +58,8 @@ def serve(
 ) -> None:
     """Run the web console, the admin plane for a person in a browser, on a loopback
     address. It needs a token: $SMARTRAG_CONSOLE_TOKEN, or one generated at each start
-    and printed in the sign-in address. The query-plane Web API is not available yet."""
+    and printed in the sign-in address. It works on the kbs of project 0. The query-plane
+    Web API is not available yet."""
     import secrets
 
     from pydantic import ValidationError
@@ -119,8 +120,10 @@ def _usage_error(message: str) -> NoReturn:
 
 @app.command("mcp")
 def mcp_command(
-    home: Path = typer.Option(None, "--home", help="Folder holding all kbs "
+    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs "
                                                    "[default: $SMARTRAG_HOME or ~/.smartrag]"),
+    project: int = typer.Option(0, "--project", min=0, metavar="N",
+                                help="Serve the kbs of this project: a non-negative integer."),
     allow_kb: list[str] = typer.Option(None, "--allow-kb",
                                        help="Offer only this kb. Repeatable [default: all]."),
     env_file: Path = typer.Option(None, "--env", metavar="FILE",
@@ -140,7 +143,7 @@ def mcp_command(
             load_env_file(env_file)
         except EnvFileError as exc:
             typer.echo(f"smartrag mcp: {exc}; starting without it", err=True)
-    run_stdio(Home(resolve_home(home)), allow_kb or None)
+    run_stdio(Home(resolve_home(home), project), allow_kb or None)
 
 
 @app.command()

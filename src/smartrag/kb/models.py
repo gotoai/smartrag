@@ -11,7 +11,6 @@ from typing import Literal
 from pydantic import BaseModel, Field, PrivateAttr
 
 from smartrag.kb.lock import LockHolder
-from smartrag.tables.models import TableSync
 
 KbKind = Literal["local", "remote"]
 
@@ -28,6 +27,7 @@ class KbSummary(BaseModel):
 class KbList(BaseModel):
     home: str
     home_exists: bool
+    project: int
     kbs: list[KbSummary]
 
 
@@ -110,8 +110,6 @@ class KbStatus(BaseModel):
     embedding: EmbeddingInfo | None = None
     remote: RemoteInfo | None = None
     sources: int
-    sink_files: int | None = None
-    sink_bytes: int | None = None
     index: IndexInfo | None = None
     lock: LockHolder | None = None
     env: EnvInfo
@@ -129,15 +127,11 @@ class KbUpdated(BaseModel):
 class KbRemoved(BaseModel):
     kb: str
     path: str
-    sink_files_deleted: int
     index_deleted: bool
-    kept_sink: str | None = Field(
-        default=None, description="A sink outside the kb's directory, left in place.")
 
 
 class SourceView(BaseModel):
     id: str
-    kind: Literal["source", "sink"]
     uri: str
     root: str
     root_exists: bool
@@ -265,7 +259,7 @@ class SyncReport(BaseModel):
     unchanged since is `unchanged`, not `skipped` again."""
 
     kb: str
-    operation: Literal["sync", "reindex-stale", "reindex-rebuild", "ingest"] = "sync"
+    operation: Literal["sync", "reindex-stale", "reindex-rebuild"] = "sync"
     dry_run: bool
     started_at: str
     finished_at: str | None = None
@@ -285,9 +279,7 @@ class SyncReport(BaseModel):
     """Time spent waiting out rate limits, summed over the requests in flight."""
     sources: list[SourceSync] = Field(default_factory=list)
     attributes: list[AttributesSync] = Field(default_factory=list)
-    tables: list[TableSync] = Field(default_factory=list)
-    """What the sync did with each table (`smartrag.tables`); none with `--source`."""
-    """Per source, its attributes folder; the sink has none."""
+    """Per source, its attributes folder."""
     counts: SyncCounts = Field(default_factory=SyncCounts)
     chunks_written: int = 0
     chunks_embedded: int = 0

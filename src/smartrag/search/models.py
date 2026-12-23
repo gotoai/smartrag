@@ -66,8 +66,6 @@ class KbCitation(BaseModel):
     location: str | None = Field(default=None,
                                  description="A cell range or slide part, e.g. 見積!B4:E40.")
     heading_path: list[str] = Field(default_factory=list)
-    origin_path: str | None = Field(
-        default=None, description="For a file ingested into the sink: where it was copied from.")
     link: str | None = Field(default=None, description="The document's original URL, from its "
                                                      "source's attributes.")
 
@@ -99,8 +97,8 @@ class SearchHit(BaseModel):
 
 class CompactHit(BaseModel):
     """A hit cut to what ranking and citing need: no attributes (they are the same for
-    every hit of a document, and an entity's facts are in its tables), no file path (`read`
-    returns the full citation), the last heading only, a short snippet."""
+    every hit of a document), no file path (`read` returns the full citation), the last
+    heading only, a short snippet."""
 
     rank: int
     partition: Attribute = Field(default=None,

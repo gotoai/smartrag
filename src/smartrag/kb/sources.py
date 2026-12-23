@@ -1,4 +1,4 @@
-"""A kb's sources: the registered roots `sync` follows, plus the reserved sink.
+"""A kb's sources: the registered roots `sync` follows.
 
 `test` walks a source the way a sync would — same recursion, same include and exclude
 rules, same built-in excludes — and reports what it would see, without touching the index
@@ -25,7 +25,6 @@ from smartrag.errors import Conflict, InvalidRequest, NotFound, Unsupported
 from smartrag.extract.sniff import is_text_file
 from smartrag.extract.units import EXTRACTOR_EXTENSIONS
 from smartrag.kb.config import (
-    SINK_ID,
     KbConfig,
     SourceConfig,
     check_id,
@@ -42,7 +41,7 @@ from smartrag.kb.models import (
     SourceUpdated,
     SourceView,
 )
-from smartrag.kb.uris import location_to_uri, path_to_uri, uri_to_path
+from smartrag.kb.uris import location_to_uri, uri_to_path
 
 #: Always skipped, whatever a source's own patterns say: editor and OS litter, folders
 #: that are never documents, generated files, and secrets.
@@ -94,10 +93,6 @@ BUILTIN_EXCLUDE = [
 SUPPORTED_EXTENSIONS = EXTRACTOR_EXTENSIONS
 
 _MAX_ERRORS_LISTED = 20
-
-#: Written by `kb ingest` beside each copy in the sink: where the copy came from. Never a
-#: document itself.
-SINK_SIDECAR = ".origin.json"
 
 
 def builtin_excluded(rel: str) -> bool:
@@ -203,16 +198,10 @@ def _find(config: KbConfig, source_id: str) -> SourceConfig:
 
 def _view(source: SourceConfig) -> SourceView:
     root = uri_to_path(source.uri)
-    return SourceView(id=source.id, kind="source", uri=source.uri,
+    return SourceView(id=source.id, uri=source.uri,
                       root=str(root) if root else source.uri,
                       root_exists=bool(root and root.exists()), recursive=source.recursive,
                       include=list(source.include), exclude=list(source.exclude))
-
-
-def _sink_view(home: Home, config: KbConfig) -> SourceView:
-    sink = home.sink_dir(config)
-    return SourceView(id=SINK_ID, kind="sink", uri=path_to_uri(sink), root=str(sink),
-                      root_exists=sink.is_dir())
 
 
 # --- listing for sync --------------------------------------------------------------
@@ -250,8 +239,8 @@ class SyncTarget:
     exclude: list[str]
 
 
-def sync_targets(home: Home, config: KbConfig, source_id: str | None) -> list[SyncTarget]:
-    """The kb's sources plus its sink, or just the one asked for."""
+def sync_targets(config: KbConfig, source_id: str | None) -> list[SyncTarget]:
+    """The kb's sources, or just the one asked for."""
     targets: list[SyncTarget] = []
     for source in config.sources:
         root = uri_to_path(source.uri)
@@ -259,9 +248,6 @@ def sync_targets(home: Home, config: KbConfig, source_id: str | None) -> list[Sy
             raise Unsupported(f"source {source.id!r}: only file:// sources can be synced in v1")
         targets.append(SyncTarget(source.id, source.uri, root, source.recursive,
                                   list(source.include), list(source.exclude)))
-    sink = home.sink_dir(config)
-    targets.append(SyncTarget(SINK_ID, path_to_uri(sink), sink, True, [],
-                              [f"**/{SINK_SIDECAR}"]))
     if source_id is None:
         return targets
     chosen = [t for t in targets if t.source == source_id]
@@ -321,7 +307,6 @@ def list_files(target: SyncTarget, skip: set[Path]) -> Listing:
 def list_sources(home: Home, kb_id: str) -> SourceList:
     config = _local(home, kb_id)
     views = [_view(s) for s in config.sources]
-    views.append(_sink_view(home, config))
     counts = _document_counts(home.kb_dir(kb_id) / INDEX_FILE)
     if counts is not None:
         for view in views:
@@ -350,8 +335,6 @@ def update_source(home: Home, kb_id: str, source_id: str, *, include: list[str] 
                   recursive: bool | None = None) -> SourceUpdated:
     """Change a source's patterns or recursion; a setting left out stays. The next sync
     adds the files that now match and removes the documents of those that no longer do."""
-    if source_id == SINK_ID:
-        raise InvalidRequest("the sink takes every file copied into it; it has no patterns")
     if include is not None:
         _validate_patterns(include, "--include")
     if exclude is not None:
@@ -385,8 +368,6 @@ def add_source(home: Home, kb_id: str, source_id: str, location: str, *,
         check_id(source_id, "source id")
     except ValueError as exc:
         raise InvalidRequest(str(exc), {"source": source_id}) from exc
-    if source_id == SINK_ID:
-        raise InvalidRequest(f"source id {SINK_ID!r} is reserved for the kb's sink")
     _validate_patterns(include, "--include")
     _validate_patterns(exclude, "--exclude")
 
@@ -394,8 +375,7 @@ def add_source(home: Home, kb_id: str, source_id: str, location: str, *,
     uri, path = location_to_uri(location)
     kb_dir = home.kb_dir(kb_id).resolve()
     if path == kb_dir or kb_dir in path.parents:
-        raise InvalidRequest("a source cannot be inside the kb's own directory; "
-                             "use `kb ingest` to copy files into the kb")
+        raise InvalidRequest("a source cannot be inside the kb's own directory")
     if not allow_missing and not path.exists():
         raise InvalidRequest(f"{path} does not exist; check the path, or pass "
                              "--allow-missing=true for a share that is not mounted right now",
@@ -436,9 +416,6 @@ def add_source(home: Home, kb_id: str, source_id: str, location: str, *,
 
 
 def remove_source(home: Home, kb_id: str, source_id: str) -> SourceRemoved:
-    if source_id == SINK_ID:
-        raise InvalidRequest("the sink cannot be removed; remove documents from it with "
-                             "`doc remove`")
     _find(_local(home, kb_id), source_id)
     removed: int | None = None
     with kb_lock(home.kb_dir(kb_id), "source remove"):
@@ -468,16 +445,10 @@ def remove_source(home: Home, kb_id: str, source_id: str) -> SourceRemoved:
 
 def test_source(home: Home, kb_id: str, source_id: str, *, sample: int = 10) -> SourceTestReport:
     config = _local(home, kb_id)
-    root: Path | None
-    if source_id == SINK_ID:
-        sink = home.sink_dir(config)
-        root, uri, recursive = sink, path_to_uri(sink), True
-        include, exclude = [], [f"**/{SINK_SIDECAR}"]
-    else:
-        source = _find(config, source_id)
-        root = uri_to_path(source.uri)
-        uri, recursive = source.uri, source.recursive
-        include, exclude = list(source.include), list(source.exclude)
+    source = _find(config, source_id)
+    root = uri_to_path(source.uri)
+    uri, recursive = source.uri, source.recursive
+    include, exclude = list(source.include), list(source.exclude)
     if root is None:
         raise Unsupported(f"only file:// sources can be tested in v1, not {uri}")
 

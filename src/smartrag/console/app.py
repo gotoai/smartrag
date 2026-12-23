@@ -168,8 +168,7 @@ def _duration(seconds: float | None) -> str:
 
 def _run_row(run: RunRow) -> dict[str, Any]:
     """A finished run as the task history shows it."""
-    kind = {"reindex-rebuild": "再作成", "reindex-stale": "古い文書の再処理",
-            "ingest": "取り込み"}.get(run.operation)
+    kind = {"reindex-rebuild": "再作成", "reindex-stale": "古い文書の再処理"}.get(run.operation)
     if kind is None:
         kind = "新規" if run.created_index else "更新"
     state = RUN_STATES[run.state]
@@ -377,7 +376,7 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
             choice.update(chunk_values or {})
         context.setdefault("basic", {"title": config.title, "description": config.description})
         if config.kind == "local":
-            listed = [s for s in list_sources(home, kb_id).sources if s.kind == "source"]
+            listed = list_sources(home, kb_id).sources
             context.setdefault("sources", listed)
             context.setdefault("source_types",
                                {s.id: _types_label(s.include, s.exclude) for s in listed})
@@ -507,7 +506,7 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
     def unindexed_source(kb_id: str, source_id: str) -> None:
         """The console changes a source only before its first indexing."""
         view = next((s for s in list_sources(home, kb_id).sources
-                     if s.id == source_id and s.kind == "source"), None)
+                     if s.id == source_id), None)
         if view is None:
             raise NotFound(f"kb {kb_id!r} has no source {source_id!r}",
                            {"kb": kb_id, "source": source_id})

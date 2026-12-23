@@ -24,7 +24,7 @@ from smartrag.search.models import KbCitation, KbReadResponse, ReadChunk, ReadSc
 _CHUNK_SQL = (
     "SELECT c.id, c.chunk_id, c.doc_id, c.ordinal, c.prefix, c.heading_path, c.page, "
     "c.page_end, c.location, d.source_id, d.rel_path, d.uri, d.title, d.indexed_at, "
-    "{origin} AS origin_path, substr(ct.text, c.start + 1, c.end - c.start) AS text "
+    "substr(ct.text, c.start + 1, c.end - c.start) AS text "
     "FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
     "JOIN contents ct ON ct.content_hash = d.content_hash ")
 
@@ -42,7 +42,7 @@ def read_chunk(home: Home, kb_id: str, chunk_id: str, *, scope: ReadScope = "chu
         raise InvalidRequest("page must be 1 or more")
     kb = open_kb(home, kb_id, check_space=False)
     try:
-        select = _CHUNK_SQL.format(origin=kb.origin_column)
+        select = _CHUNK_SQL
         anchor = kb.store.db.execute(select + "WHERE c.chunk_id = ?", (chunk_id,)).fetchone()
         if anchor is None:
             doc_id = chunk_id.split(":", 1)[0]
@@ -96,7 +96,7 @@ def read_chunk(home: Home, kb_id: str, chunk_id: str, *, scope: ReadScope = "chu
                                 file_path=uri_to_file_path(anchor["uri"]), page=anchor["page"],
                                 page_end=anchor["page_end"], location=anchor["location"],
                                 heading_path=json.loads(anchor["heading_path"]),
-                                origin_path=anchor["origin_path"], link=doc.link if doc else None),
+                                link=doc.link if doc else None),
             attributes=doc.attributes if doc else {}, indexed_at=anchor["indexed_at"], chunks=views, total_chunks=len(selected),
             truncated=truncated, page=index + 1,
             next_cursor=encode_cursor(index + 1, bound, generation)

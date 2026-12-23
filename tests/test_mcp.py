@@ -12,8 +12,7 @@ from smartrag.kb import Home
 from smartrag.mcp import build_server
 from tests.test_search_read import CharEmbedder
 
-TOOLS = {"list_kbs", "describe_sources", "search", "read", "list_tables", "describe_table",
-         "query"}
+TOOLS = {"list_kbs", "describe_sources", "search", "read"}
 
 
 def _server(home):

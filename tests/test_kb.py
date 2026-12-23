@@ -36,14 +36,45 @@ def test_home_precedence(tmp_path, monkeypatch):
     assert resolve_home(None).name == ".smartrag"
 
 
+# --- projects ----------------------------------------------------------------------
+
+
+def test_a_kb_lives_under_its_project(tmp_path):
+    root = tmp_path / "home"
+    default, other = Home(root), Home(root, 7)
+    default.new("legal", title="法務")
+    assert (root / "0" / "legal" / CONFIG_FILE).is_file()
+    assert other.list().kbs == [] and other.list().project == 7
+    with pytest.raises(NotFound, match="project 7"):
+        other.status("legal")
+    other.new("legal", title="別の法務")
+    assert stat.S_IMODE((root / "7").stat().st_mode) == 0o700
+    assert default.load("legal").title == "法務" and other.load("legal").title == "別の法務"
+    other.remove("legal")
+    assert default.status("legal").title == "法務" and (root / "7").is_dir()
+
+
+def test_a_kb_directly_under_the_home_is_not_seen(home):
+    _write(home.root / "legal" / CONFIG_FILE, "id: legal\ntitle: old\n")
+    assert home.list().kbs == []
+    with pytest.raises(NotFound):
+        home.load("legal")
+
+
+@pytest.mark.parametrize("project", [-1, 1.0, "7", True])
+def test_a_project_id_is_a_non_negative_integer(tmp_path, project):
+    with pytest.raises(ValueError, match="non-negative integer"):
+        Home(tmp_path / "home", project)
+
+
 # --- kb new ------------------------------------------------------------------------
 
 
 def test_new_local_kb_layout_and_permissions(home):
     created = home.new("legal", title="法務", description="契約書")
-    kb_dir = home.root / "legal"
+    kb_dir = home.project_dir / "legal"
     assert created.kind == "local"
-    assert {p.name for p in kb_dir.iterdir()} == {"config.yaml", "sink", "cache", "runs"}
+    assert {p.name for p in kb_dir.iterdir()} == {"config.yaml", "cache", "runs"}
     assert stat.S_IMODE(kb_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE((kb_dir / CONFIG_FILE).stat().st_mode) == 0o600
     config = load_config(kb_dir / CONFIG_FILE)
@@ -52,7 +83,7 @@ def test_new_local_kb_layout_and_permissions(home):
         ("gotoai", "ruri-v3-310m@8k")
     assert config.embedding.base_url is None  # GotoAI's endpoint, from the catalog
     assert config.embedding.api_key == "${GOTOAI_EMBED_API_KEY}"
-    assert config.sink == "sink" and config.sources == []
+    assert config.sources == []
 
 
 def test_new_rejects_duplicates_and_bad_ids(home):
@@ -72,10 +103,10 @@ def test_new_remote_kb_needs_a_token_reference_and_tls(home):
     home.new("local-dev", remote="http://127.0.0.1:8710", token_env="TOKEN")
     created = home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
     assert created.kind == "remote"
-    assert [p.name for p in (home.root / "factory").iterdir()] == [CONFIG_FILE]
-    text = (home.root / "factory" / CONFIG_FILE).read_text(encoding="utf-8")
+    assert [p.name for p in (home.project_dir / "factory").iterdir()] == [CONFIG_FILE]
+    text = (home.project_dir / "factory" / CONFIG_FILE).read_text(encoding="utf-8")
     assert "${FACTORY_TOKEN}" in text
-    assert "sources" not in text and "sink" not in text and "embedding" not in text
+    assert "sources" not in text and "embedding" not in text
 
 
 def test_new_rejects_remote_options_without_remote(home):
@@ -129,7 +160,7 @@ def test_env_refs_and_missing():
 
 def test_config_id_must_match_directory(home):
     home.new("legal")
-    path = home.root / "legal" / CONFIG_FILE
+    path = home.project_dir / "legal" / CONFIG_FILE
     path.write_text(path.read_text(encoding="utf-8").replace("id: legal", "id: other"),
                     encoding="utf-8")
     with pytest.raises(ConfigError, match="does not match"):
@@ -143,8 +174,8 @@ def test_list_reports_each_kb_without_failing_on_a_broken_one(home):
     assert home.list().kbs == [] and not home.list().home_exists
     home.new("legal", title="法務")
     home.new("broken")
-    _write(home.root / "broken" / CONFIG_FILE, "id: [unclosed")
-    _write(home.root / "stray" / "notes.txt", "not a kb")
+    _write(home.project_dir / "broken" / CONFIG_FILE, "id: [unclosed")
+    _write(home.project_dir / "stray" / "notes.txt", "not a kb")
     kbs = {k.kb: k for k in home.list().kbs}
     assert set(kbs) == {"legal", "broken"}
     assert kbs["legal"].status == "ok" and kbs["legal"].title == "法務"
@@ -240,10 +271,9 @@ def test_remove_deletes_the_kb_but_never_source_files(home, tmp_path):
     _write(originals / "a.txt", "keep me")
     home.new("legal")
     add_source(home, "legal", "docs", str(originals))
-    _write(home.root / "legal" / "sink" / "abc" / "copy.txt", "copied")
     removed = home.remove("legal")
-    assert removed.sink_files_deleted == 1
-    assert not (home.root / "legal").exists()
+    assert not removed.index_deleted
+    assert not (home.project_dir / "legal").exists()
     assert (originals / "a.txt").read_text(encoding="utf-8") == "keep me"
     with pytest.raises(NotFound):
         home.remove("legal")
@@ -251,16 +281,16 @@ def test_remove_deletes_the_kb_but_never_source_files(home, tmp_path):
 
 def test_a_broken_kb_can_still_be_removed(home):
     home.new("broken")
-    _write(home.root / "broken" / CONFIG_FILE, "not: [valid")
-    _write(home.root / "broken" / "sink" / "h" / "f.txt", "x")
-    assert home.remove("broken").sink_files_deleted == 1
+    _write(home.project_dir / "broken" / CONFIG_FILE, "not: [valid")
+    home.remove("broken")
+    assert not (home.project_dir / "broken").exists()
 
 
 def test_remove_refuses_while_locked(home):
     home.new("legal")
-    with kb_lock(home.root / "legal", "kb sync"), pytest.raises(KbLocked):
+    with kb_lock(home.project_dir / "legal", "kb sync"), pytest.raises(KbLocked):
         home.remove("legal")
-    assert (home.root / "legal").exists()
+    assert (home.project_dir / "legal").exists()
 
 
 # --- locks -------------------------------------------------------------------------
@@ -308,7 +338,7 @@ def test_commands_keep_hand_written_comments_and_formatting(home, tmp_path):
     docs = tmp_path / "docs"
     (docs / "sub").mkdir(parents=True)
     home.new("legal", title="法務")
-    path = home.root / "legal" / CONFIG_FILE
+    path = home.project_dir / "legal" / CONFIG_FILE
     text = path.read_text(encoding="utf-8")
     assert text.startswith("# Smart RAG knowledge base.")
     assert "# What this kb contains" in text
@@ -332,7 +362,7 @@ def test_commands_keep_hand_written_comments_and_formatting(home, tmp_path):
 
 def test_hand_edits_that_break_the_rules_are_caught_on_load(home):
     home.new("legal")
-    path = home.root / "legal" / CONFIG_FILE
+    path = home.project_dir / "legal" / CONFIG_FILE
     path.write_text(path.read_text(encoding="utf-8").replace(
         "${GOTOAI_EMBED_API_KEY}", "sk-live-123"), encoding="utf-8")
     with pytest.raises(ConfigError, match="environment variable reference"):

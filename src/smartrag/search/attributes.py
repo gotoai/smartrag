@@ -28,9 +28,9 @@ from smartrag.search.common import open_kb
 from smartrag.search.models import AttributeCondition, AttributeRange, Scalar
 
 MAX_VALUES = 1000
-"""Values in one key's list: a set of entities chosen by SQL over a kb's tables (a
-screen of listed companies passes about 600), while a filter stays a filter rather than
-a document list. A list reaches SQLite as one JSON array, not one parameter per value."""
+"""Values in one key's list: enough for a set of entities chosen elsewhere (a screen of
+listed companies passes about 600), while a filter stays a filter rather than a document
+list. A list reaches SQLite as one JSON array, not one parameter per value."""
 
 MAX_LISTED_VALUES = 50
 """`describe_sources` lists a key's values when it has at most this many: the 33 TSE
