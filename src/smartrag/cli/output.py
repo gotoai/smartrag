@@ -78,7 +78,7 @@ def confirm(state: RunState, yes: bool, question: str) -> None:
     if yes:
         return
     if state.format is OutputFormat.json or not sys.stdin.isatty():
-        raise InvalidRequest("this command deletes data: pass --yes to confirm when it is "
+        raise InvalidRequest("this command asks for confirmation: pass --yes when it is "
                              "not run interactively")
     if not typer.confirm(question, default=False):
         typer.echo("cancelled", err=True)

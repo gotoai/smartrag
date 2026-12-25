@@ -917,7 +917,7 @@ def test_the_add_view_names_the_source_and_its_attributes_folder(signed_in, fold
 
 def test_a_source_without_an_attributes_folder(signed_in, home, folders):
     section = _sources_section(_add(signed_in, pick=str(folders / "contracts")).text)
-    assert f'value="{folders / "contracts.attributes"}"' in section
+    assert f'value="{folders / "contracts" / ".attributes"}"' in section
     assert ("データ属性情報は見つかりませんでした。属性なしで索引します（エラーにはなりません）。"
             "後から作れば、次の同期で読み込みます。") in section
     response = _add(signed_in, source_id="c", path=str(folders / "contracts"), action="save")
@@ -925,7 +925,7 @@ def test_a_source_without_an_attributes_folder(signed_in, home, folders):
 
 
 def test_a_source_with_an_attributes_folder(signed_in, folders):
-    attributes = folders / "規程.attributes"
+    attributes = folders / "規程" / ".attributes"
     attributes.mkdir()
     (attributes / "attributes.jsonl").write_text('{"path": "a.md", "部署": "人事"}\n',
                                                  encoding="utf-8")
@@ -936,13 +936,13 @@ def test_a_source_with_an_attributes_folder(signed_in, folders):
 
 
 def test_an_attributes_folder_without_its_rows_file(signed_in, folders):
-    (folders / "contracts.attributes").mkdir()
+    (folders / "contracts" / ".attributes").mkdir()
     section = _sources_section(_add(signed_in, pick=str(folders / "contracts")).text)
     assert "attributes.jsonl がありません" in section
 
 
 def test_the_schema_table(signed_in, folders):
-    attributes = folders / "規程.attributes"
+    attributes = folders / "規程" / ".attributes"
     attributes.mkdir()
     (attributes / "attributes.jsonl").write_text('{"path": "a.md"}\n', encoding="utf-8")
     (attributes / "schema.json").write_text(json.dumps({"properties": {
@@ -966,7 +966,7 @@ def test_the_schema_table(signed_in, folders):
 
 
 def test_attributes_without_a_schema(signed_in, folders):
-    attributes = folders / "規程.attributes"
+    attributes = folders / "規程" / ".attributes"
     attributes.mkdir()
     (attributes / "attributes.jsonl").write_text('{"path": "a.md"}\n', encoding="utf-8")
     section = _sources_section(_add(signed_in, pick=str(folders / "規程")).text)
@@ -976,7 +976,7 @@ def test_attributes_without_a_schema(signed_in, folders):
 
 
 def test_an_unreadable_schema(signed_in, folders):
-    attributes = folders / "規程.attributes"
+    attributes = folders / "規程" / ".attributes"
     attributes.mkdir()
     (attributes / "attributes.jsonl").write_text('{"path": "a.md"}\n', encoding="utf-8")
     (attributes / "schema.json").write_text("{not json", encoding="utf-8")
@@ -988,7 +988,7 @@ def test_an_unreadable_schema(signed_in, folders):
 
 
 def _with_attributes(folders, name="規程", schema=True):
-    attributes = folders / f"{name}.attributes"
+    attributes = folders / name / ".attributes"
     attributes.mkdir()
     (attributes / "attributes.jsonl").write_text('{"path": "休暇.md", "部署": "人事"}\n',
                                                  encoding="utf-8")
@@ -1001,7 +1001,7 @@ def _with_attributes(folders, name="規程", schema=True):
 
 def test_the_attributes_button_follows_the_attributes_folder(signed_in, folders):
     _with_attributes(folders)
-    (folders / "contracts.attributes").mkdir()  # a folder without attributes.jsonl
+    (folders / "contracts" / ".attributes").mkdir()  # a folder without attributes.jsonl
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
     _add(signed_in, source_id="keiyaku", path=str(folders / "contracts"), action="save")
     section = _sources_section(signed_in.get("/kbs/legal").text)

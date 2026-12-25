@@ -85,6 +85,18 @@ class ConfigError(SmartRAGError):
     code = "config_error"
 
 
+class VersionMismatch(SmartRAGError):
+    """The kb's index was built by a Smart RAG of another `x.y` version. An index is never
+    converted: `kb reindex` builds a new one.
+
+    `details` carries `index_version` (None when the index records none) and
+    `smartrag_version`.
+    """
+
+    status = 409
+    code = "version_mismatch"
+
+
 class Unsupported(SmartRAGError):
     """A valid request for something not built yet, such as an S3 source in v1."""
 

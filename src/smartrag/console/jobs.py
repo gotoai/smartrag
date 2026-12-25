@@ -1,4 +1,4 @@
-"""Index tasks started from the console: `kb sync` (新規, 更新) and `kb reindex --rebuild`
+"""Index tasks started from the console: `kb sync` (新規, 更新) and `kb reindex`
 (再作成), each in a spawned child process so the console keeps answering.
 
 * One task per kb: `serve` keeps a list of the running ones, and the kb's lock covers a
@@ -58,6 +58,8 @@ class Job:
     total: int | None = None
     done: int = 0
     waiting: float | None = None
+    waiting_for: str = ""
+    """The kind of the wait; `storage` when the storage does not answer."""
     stopping: bool = False
     pausing: bool = False
     """一時停止 was asked; `paused` once the run has stopped between documents."""
@@ -89,6 +91,7 @@ class Job:
             self.samples.append((self.working(), self.done))
         elif kind == "wait":
             self.waiting = float(event.get("seconds", 0))
+            self.waiting_for = str(event.get("kind", ""))
         elif kind == "paused":
             self.paused = True
             self.paused_since = time.monotonic()
@@ -117,6 +120,7 @@ class Job:
                 "elapsed": self.working(),
                 "done": min(self.done, total) if total else self.done, "total": total,
                 "percent": percent, "remaining": self.remaining(), "waiting": self.waiting,
+                "waiting_for": self.waiting_for,
                 "stopping": self.stopping, "pausing": self.pausing, "paused": self.paused,
                 "chunks_embedded": self.chunks_embedded,
                 "tokens_estimated": self.tokens_estimated}
@@ -216,7 +220,7 @@ class Jobs:
 def run_task(home_root: str, project: int, kb_id: str, kind: Kind, events: Any, stop: Any,
              pause: Any) -> None:
     from smartrag.errors import SmartRAGError
-    from smartrag.kb.reindex import reindex_rebuild
+    from smartrag.kb.reindex import reindex
     from smartrag.kb.runs import record_failure
     from smartrag.kb.sync import sync_kb
 
@@ -225,13 +229,13 @@ def run_task(home_root: str, project: int, kb_id: str, kind: Kind, events: Any, 
     threading.Thread(target=_interrupt_when, args=(stop, parent), name="stop-request",
                      daemon=True).start()
     home = Home(Path(home_root), project)
-    operation = "reindex-rebuild" if kind == "rebuild" else "sync"
+    operation = "reindex" if kind == "rebuild" else "sync"
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     def progress(event: dict[str, Any]) -> None:
         if event.get("event") in ("plan", "document", "wait"):
             events.put({k: v for k, v in event.items()
-                        if k in ("event", "files", "seconds", "status", "run_chunks_embedded",
+                        if k in ("event", "files", "seconds", "kind", "status", "run_chunks_embedded",
                                  "run_tokens_estimated")})
 
     def gate() -> None:
@@ -246,7 +250,7 @@ def run_task(home_root: str, project: int, kb_id: str, kind: Kind, events: Any, 
 
     try:
         if kind == "rebuild":
-            reindex_rebuild(home, kb_id, progress=progress, gate=gate, from_scratch=True)
+            reindex(home, kb_id, progress=progress, gate=gate)
         else:
             sync_kb(home, kb_id, progress=progress, gate=gate)
     except KeyboardInterrupt:

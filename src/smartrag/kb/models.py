@@ -19,7 +19,7 @@ class KbSummary(BaseModel):
     kb: str
     title: str | None = None
     kind: KbKind | None = None
-    status: Literal["ok", "config_error", "locked"]
+    status: Literal["ok", "config_error", "locked", "version_mismatch"]
     sources: int | None = None
     error: str | None = None
 
@@ -61,6 +61,8 @@ class KbCreated(BaseModel):
 class IndexInfo(BaseModel):
     exists: bool
     path: str
+    version: str | None = None
+    """The version of the package that built it; None for one older than 0.1.0."""
     bytes: int | None = None
     documents: int | None = None
     ok: int | None = None
@@ -132,10 +134,14 @@ class KbRemoved(BaseModel):
 
 class SourceView(BaseModel):
     id: str
-    uri: str
-    root: str
-    root_exists: bool
-    recursive: bool = True
+    dialect: str = Field(description="The kind of storage, e.g. local_folder.")
+    location: dict[str, str] = Field(description="Where the source is in that storage, in "
+                                                 "the dialect's own keys.")
+    credentials: dict[str, str] = Field(
+        default_factory=dict, description="As stored: references to environment variables, "
+                                          "never their values.")
+    root: str = Field(description="The location on one line.")
+    root_exists: bool = Field(description="Whether the storage can be opened now.")
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
     documents: int | None = Field(
@@ -159,14 +165,16 @@ class SourceUpdated(BaseModel):
     kb: str
     source: SourceView
     changed: list[str] = Field(description="The settings that changed; empty if none did.")
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SourceRemoved(BaseModel):
     kb: str
     source: str
-    uri: str
+    root: str = Field(description="The location it had, on one line.")
     documents_removed: int | None = Field(
-        default=None, description="None until the kb has an index.")
+        default=None, description="None when the kb has no index, or one this version "
+                                  "cannot use.")
     note: str | None = None
 
 
@@ -205,20 +213,24 @@ class SourceTestReport(BaseModel):
 
     kb: str
     source: str
-    uri: str
-    root: str
+    dialect: str
+    location: dict[str, str]
+    root: str = Field(description="The location on one line.")
     ok: bool
-    root_kind: Literal["directory", "file", "missing", "other"]
-    recursive: bool
+    root_kind: Literal["directory", "file", "missing", "unreadable", "other"]
     files_matched: int = 0
     bytes_matched: int = 0
     supported_files: int = 0
     unsupported_files: int = 0
+    too_large_files: int = Field(default=0, description="Supported files over the size "
+                                 "limit, which a sync skips.")
     by_extension: dict[str, int] = Field(default_factory=dict)
-    excluded_builtin: int = 0
-    excluded_by_pattern: int = 0
+    excluded: int = Field(default=0, description="Files and folders left out by the "
+                          "source's exclude patterns or the built-in excludes. What is "
+                          "under an excluded folder is not counted.")
     not_included: int = 0
-    symlinks_skipped: int = 0
+    symlinks_skipped: int = Field(default=0, description="Symbolic links and other objects "
+                                  "that are neither a file nor a folder.")
     errors: list[PathError] = Field(default_factory=list)
     errors_total: int = 0
     sample: list[str] = Field(default_factory=list)
@@ -231,11 +243,12 @@ class SyncCounts(BaseModel):
     added: int = 0
     updated: int = 0
     unchanged: int = 0
+    moved: int = 0
+    """Renamed or moved in the storage, with the content unchanged. Only for a storage
+    whose objects keep their key; elsewhere such a file is one removed and one added."""
     removed: int = 0
     skipped: int = 0
     failed: int = 0
-    deferred: int = 0
-    """`reindex --refresh-stale-only` only: new or changed files left for the next sync."""
 
 
 class SyncIssue(BaseModel):
@@ -259,7 +272,7 @@ class SyncReport(BaseModel):
     unchanged since is `unchanged`, not `skipped` again."""
 
     kb: str
-    operation: Literal["sync", "reindex-stale", "reindex-rebuild"] = "sync"
+    operation: Literal["sync", "reindex"] = "sync"
     dry_run: bool
     started_at: str
     finished_at: str | None = None
@@ -267,16 +280,16 @@ class SyncReport(BaseModel):
     provider_id: str
     model_profile_id: str
     vector_space: str
-    pipeline_version: str
+    pipeline_version_hash: str
     embedding_parallelism: int = 1
     """The most embedding requests in flight at once during this run."""
-    resumed_documents: int = 0
-    """`reindex --rebuild`: documents a stopped rebuild had done, kept and not redone."""
     adapt_to_rate_limit: bool = True
     """Rate limits were waited out rather than stopping the run."""
     rate_limit_waits: int = 0
     rate_limit_wait_ms: int = 0
     """Time spent waiting out rate limits, summed over the requests in flight."""
+    storage_retries: int = 0
+    """Reads tried again because the storage did not answer."""
     sources: list[SourceSync] = Field(default_factory=list)
     attributes: list[AttributesSync] = Field(default_factory=list)
     """Per source, its attributes folder."""
@@ -286,7 +299,7 @@ class SyncReport(BaseModel):
     chunks_reused: int = 0
     tokens_estimated: int = 0
     """Smart RAG's estimate of the chunk text in the files processed this run, embedded or
-    reused; for a dry run, what would be embedded."""
+    reused; for a dry run, only what would be embedded."""
     tokens_embedded: int = 0
     """Tokens sent for embedding: the provider's count where its answers gave one, else
     Smart RAG's estimate. Reused vectors cost nothing and are not counted."""
@@ -301,6 +314,6 @@ class SyncReport(BaseModel):
     error: str | None = None
     created_index: bool = False
     """The run created the kb's index: its first sync."""
-    from_scratch: bool = False
-    """A rebuild that reused no vectors and continued no stopped rebuild."""
+    reuse_unchanged: bool = False
+    """A reindex that took the vectors of unchanged chunk texts from the old index."""
     report_path: str | None = None

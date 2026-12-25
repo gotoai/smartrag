@@ -23,6 +23,7 @@ storage.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from pathspec import GitIgnoreSpec
@@ -51,6 +52,15 @@ def _compile(patterns: Sequence[str]) -> GitIgnoreSpec | None:
     if not patterns:
         return None
     return GitIgnoreSpec.from_lines([pattern.lower() for pattern in patterns])
+
+
+_SPECIAL = re.compile(r"([\\*?\[\]!#])")
+
+
+def escape(text: str) -> str:
+    """The pattern text that matches `text` itself, whatever characters it holds."""
+    escaped = _SPECIAL.sub(r"\\\1", text)
+    return escaped[:-1] + "\\ " if escaped.endswith(" ") else escaped
 
 
 def check_patterns(patterns: Sequence[str]) -> None:

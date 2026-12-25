@@ -119,7 +119,7 @@ def matching_documents(store: SqliteIndex,
         if not paths:
             continue
         docs += [row[0] for row in store.db.execute(
-            "SELECT doc_id, rel_path FROM documents WHERE source_id = ? AND status = 'ok'",
+            "SELECT doc_id, path FROM documents WHERE source_id = ? AND status = 'ok'",
             (source_id,)) if normalize_path(row[1]) in paths]
     return docs
 
@@ -170,11 +170,11 @@ def partitioning(store: SqliteIndex, name: str, docs: list[str],
             values = {row[0]: row[1] for row in store.db.execute(
                 f"SELECT path, {_value(key)} AS v FROM attribute_rows "
                 f"WHERE source_id = ? AND v IS NOT NULL", (source_id,))}
-            for doc_id, rel_path in store.db.execute(
-                    "SELECT doc_id, rel_path FROM documents WHERE source_id = ? "
+            for doc_id, path in store.db.execute(
+                    "SELECT doc_id, path FROM documents WHERE source_id = ? "
                     "AND status = 'ok'", (source_id,)):
                 if doc_id in left:
-                    value = values.get(normalize_path(rel_path))
+                    value = values.get(normalize_path(path))
                     if value is not None:
                         of[doc_id] = value
     empty: list[Any] = []

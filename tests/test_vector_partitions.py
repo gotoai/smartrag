@@ -38,10 +38,10 @@ def _add(store, doc, count, *, texts=None):
     """A document with `count` chunks and random vectors; returns their ids."""
     with store.db:
         store.db.execute(
-            "INSERT OR REPLACE INTO documents (doc_id, source_id, rel_path, uri, file_type, "
-            "size, mtime_ns, pipeline_version, status, chunk_count, indexed_at) "
-            "VALUES (?, 's', ?, 'file:///x', 'md', 1, 1, 'v', 'ok', ?, 't')",
-            (doc, doc, count))
+            "INSERT OR REPLACE INTO documents (doc_id, source_id, object_key, name, path, "
+            "file_type, size, modified_ns, status, chunk_count, indexed_at) "
+            "VALUES (?, 's', ?, ?, ?, 'md', 1, 1, 'ok', ?, 't')",
+            (doc, doc, doc, doc, count))
         ids = []
         for n in range(count):
             text = (texts or {}).get(n, f"{doc}-{n}")

@@ -131,3 +131,12 @@ def test_no_plan_no_bar():
     with ProgressBar(stream=out):
         pass
     assert out.getvalue() == ""
+
+
+def test_a_wait_names_its_cause(capsys):
+    from smartrag.cli.progress import progress_lines
+
+    progress_lines({"event": "wait", "seconds": 15.0, "kind": "storage"})
+    progress_lines({"event": "wait", "seconds": 2.0, "kind": "rate_limited"})
+    assert capsys.readouterr().err.splitlines() == [
+        "storage not answering: retrying in 15 s", "rate limited (rate_limited): retrying in 2 s"]

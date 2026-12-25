@@ -35,7 +35,8 @@ class Listener:
 
 
 def bind(host: str, port: int) -> socket.socket:
-    """A socket bound to `host:port`, not yet listening. Raises OSError if the port is busy."""
+    """A socket listening on `host:port`; connections wait until its server starts, so its
+    address can be printed before. Raises OSError if the port is busy."""
     family, kind, proto, _name, address = socket.getaddrinfo(
         host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)[0]
     sock = socket.socket(family, kind, proto)
@@ -43,6 +44,7 @@ def bind(host: str, port: int) -> socket.socket:
         if os.name != "nt":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(address)
+        sock.listen()
     except OSError:
         sock.close()
         raise

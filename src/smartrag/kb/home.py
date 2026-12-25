@@ -31,7 +31,7 @@ from pydantic import ValidationError
 
 from smartrag.embedding.catalog import CUSTOM, catalog
 from smartrag.embedding.resolve import resolve
-from smartrag.errors import ConfigError, Conflict, InvalidRequest, NotFound
+from smartrag.errors import ConfigError, Conflict, InvalidRequest, NotFound, VersionMismatch
 from smartrag.kb.config import (
     CONFIG_FILE,
     DEFAULT_MODEL,
@@ -49,6 +49,7 @@ from smartrag.kb.config import (
     describe_validation_error,
     description_length,
 )
+from smartrag.kb.connect import availability
 from smartrag.kb.lock import kb_lock, read_lock
 from smartrag.kb.models import (
     ChunkSettings,
@@ -65,14 +66,13 @@ from smartrag.kb.models import (
     KbVerified,
     RemoteInfo,
 )
-from smartrag.kb.uris import uri_to_path
 
 HOME_ENV = "SMARTRAG_HOME"
 DEFAULT_HOME = "~/.smartrag"
 DEFAULT_PROJECT = 0
 INDEX_FILE = "index.db"
-REBUILD_FILE = f"{INDEX_FILE}.rebuild"
-"""A `kb reindex --rebuild` in progress, or stopped and waiting to be continued."""
+REINDEX_FILE = f"{INDEX_FILE}.reindex"
+"""The new index while `kb reindex` builds it. A run that ends removes it."""
 LOCAL_SUBDIRS = ("cache", "runs")
 
 
@@ -142,10 +142,16 @@ class Home:
             config = self.load(kb_id)
         except ConfigError as exc:
             return KbSummary(kb=kb_id, status="config_error", error=exc.message)
+        from smartrag.index import version_mismatch
+
+        index = self.kb_dir(kb_id) / INDEX_FILE
+        mismatch = version_mismatch(index) if index.is_file() else None
         holder = read_lock(self.kb_dir(kb_id))
         return KbSummary(
             kb=kb_id, title=config.title, kind=config.kind,
-            status="locked" if holder is not None and not holder.stale else "ok",
+            status="locked" if holder is not None and not holder.stale else
+            "version_mismatch" if mismatch is not None else "ok",
+            error=mismatch.message if mismatch is not None else None,
             sources=len(config.sources) if config.kind == "local" else None)
 
     # --- kb new --------------------------------------------------------------------
@@ -277,18 +283,17 @@ class Home:
                                  bytes=index.stat().st_size if index.is_file() else None)
         if not index.is_file():
             warnings.append("no index yet: run `smartrag run kb sync`")
-        if (kb_dir / REBUILD_FILE).is_file() and (holder is None or holder.stale):
-            warnings.append(f"a stopped `kb reindex --rebuild` left a partial index "
-                            f"({REBUILD_FILE}); run it again to continue, or delete the "
-                            "file to drop it")
         else:
             _index_status(status.index, config, warnings)
+        if (kb_dir / REINDEX_FILE).is_file() and (holder is None or holder.stale):
+            warnings.append(f"a `kb reindex` that was killed left {REINDEX_FILE}; it is not "
+                            "used, and the next reindex removes it")
         if not config.sources:
             warnings.append("no sources: add one with `smartrag run source add`")
         for source in config.sources:
-            root = uri_to_path(source.uri)
-            if root is not None and not root.exists():
-                warnings.append(f"source {source.id!r}: {root} does not exist (not mounted?)")
+            problem = availability(source)
+            if problem is not None:
+                warnings.append(f"source {source.id!r}: {problem}")
         return status
 
     # --- kb set --------------------------------------------------------------------
@@ -337,10 +342,11 @@ class Home:
             raise InvalidRequest(f"kb {kb_id!r} is remote: its server does the embedding",
                                  {"kb": kb_id})
         with kb_lock(kb_dir, "kb set"):
-            if (kb_dir / INDEX_FILE).exists() or (kb_dir / REBUILD_FILE).exists():
+            if (kb_dir / INDEX_FILE).exists():
                 raise InvalidRequest(
-                    f"kb {kb_id!r} has an index, so its model and chunk sizes are fixed; "
-                    "create a new kb for others", {"kb": kb_id})
+                    f"kb {kb_id!r} has an index, so its model and chunk sizes are fixed "
+                    "here; to change them, edit config.yaml and run "
+                    f"`smartrag run kb reindex --kb {kb_id}`", {"kb": kb_id})
             document = self.document(kb_id)
             current = document.model.embedding
             assert current is not None
@@ -450,16 +456,21 @@ def _next_steps(config: KbConfig) -> list[str]:
 
 
 def _index_status(info: IndexInfo, config: KbConfig, warnings: list[str]) -> None:
-    from smartrag.index import SqliteIndex
+    from smartrag.index.store import VERSION_KEY, SqliteIndex
 
     try:
         store = SqliteIndex.open(Path(info.path), readonly=True)
+    except VersionMismatch as exc:
+        info.version = exc.details["index_version"]
+        warnings.append(exc.message)
+        return
     except Exception as exc:  # noqa: BLE001 - status must report, not fail
         warnings.append(f"the index cannot be read: {exc}")
         return
     try:
         stats = store.stats()
         info.last_sync_at = store.meta("last_sync_at")
+        info.version = store.meta(VERSION_KEY)
     except Exception as exc:  # noqa: BLE001
         warnings.append(f"the index cannot be read: {exc}")
         return
@@ -472,7 +483,7 @@ def _index_status(info: IndexInfo, config: KbConfig, warnings: list[str]) -> Non
     space = resolve(config.embedding).space.key
     if stats.vector_space and stats.vector_space != space:
         warnings.append(f"the index holds vectors in {stats.vector_space!r} but the config's "
-                        f"model gives {space!r}: run `kb reindex --rebuild`")
+                        f"model gives {space!r}: run `kb reindex`")
     if stats.skipped or stats.failed:
         warnings.append(f"{stats.skipped} documents skipped and {stats.failed} failed; "
                         "the last sync report in runs/ lists them")

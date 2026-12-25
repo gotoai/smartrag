@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -14,7 +14,8 @@ from smartrag.embedding.resolve import resolve
 from smartrag.errors import ConfigError, CursorExpired, IndexNotReady, InvalidRequest
 from smartrag.index import SqliteIndex
 from smartrag.kb.attributes import normalize_path
-from smartrag.kb.config import KbConfig
+from smartrag.kb.config import KbConfig, SourceConfig
+from smartrag.kb.connect import file_path
 from smartrag.kb.home import INDEX_FILE, Home
 from smartrag.search.models import SearchFilter
 
@@ -24,12 +25,24 @@ class OpenKb:
     config: KbConfig
     kb_dir: Path
     store: SqliteIndex
+    _sources: dict[str, tuple[SourceConfig, str]] | None = field(default=None, repr=False)
 
     def close(self) -> None:
         self.store.close()
 
+    def file_path(self, source_id: str, path: str) -> str | None:
+        """The full local path of a document. None when its source's documents are not
+        local files, or the source is no longer in the kb's config."""
+        if self._sources is None:
+            kinds = {state.source_id: state.root_kind
+                     for state in self.store.source_states().values()}
+            self._sources = {source.id: (source, kinds.get(source.id, "folder"))
+                             for source in self.config.sources}
+        found = self._sources.get(source_id)
+        return None if found is None else file_path(found[0], found[1], path)
+
     def attributes(self, docs: Iterable[tuple[str, str]]) -> dict[tuple[str, str], DocAttributes]:
-        """Attributes for `(source_id, rel_path)` pairs."""
+        """Attributes for `(source_id, path)` pairs."""
         keys = {doc: (doc[0], normalize_path(doc[1])) for doc in set(docs)}
         rows = self.store.attributes(keys.values())
         found: dict[tuple[str, str], DocAttributes] = {}
@@ -128,12 +141,12 @@ def filter_sql(filters: SearchFilter) -> tuple[str, list[object]]:
     if filters.path_prefix:
         prefix = filters.path_prefix.lstrip("/")
         escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        clauses.append("d.rel_path LIKE ? ESCAPE '\\'")
+        clauses.append("d.path LIKE ? ESCAPE '\\'")
         args.append(escaped + "%")
     if filters.modified_after:
-        clauses.append("d.mtime_ns >= ?")
+        clauses.append("d.modified_ns >= ?")
         args.append(_ns(filters.modified_after))
     if filters.modified_before:
-        clauses.append("d.mtime_ns < ?")
+        clauses.append("d.modified_ns < ?")
         args.append(_ns(filters.modified_before))
     return " AND ".join(clauses), args

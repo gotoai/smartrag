@@ -1,4 +1,4 @@
-"""The agent's view of a home: usable kbs, and search and read without paths.
+"""The agent's view of a home: usable kbs, search and read.
 
 Core library, no MCP dependency: the MCP server (`smartrag.mcp`) is a thin adapter over
 `AgentService`, and the kb-aware Web API can return the same models.

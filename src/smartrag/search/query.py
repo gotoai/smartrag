@@ -32,7 +32,6 @@ from smartrag.embedding.api import Embedder, open_embedder, resolve
 from smartrag.errors import ConfigError, EmbedderUnavailable, InvalidRequest
 from smartrag.index import fts_query
 from smartrag.kb.home import Home
-from smartrag.kb.uris import uri_to_file_path
 from smartrag.paging import binding as request_binding
 from smartrag.search.attributes import (
     Partitioning,
@@ -365,20 +364,21 @@ def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include:
     marks = ",".join("?" * len(ids))
     rows = {int(row["id"]): row for row in kb.store.db.execute(
         f"SELECT c.id, c.chunk_id, c.doc_id, c.prefix, c.heading_path, c.page, c.page_end, "
-        f"c.location, d.source_id, d.rel_path, d.uri, d.title, d.file_type, d.indexed_at, "
+        f"c.location, d.source_id, d.path, d.title, d.file_type, d.indexed_at, "
         f"substr(ct.text, c.start + 1, c.end - c.start) AS text "
         f"FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
-        f"JOIN contents ct ON ct.content_hash = d.content_hash WHERE c.id IN ({marks})", ids)}
-    attributes = kb.attributes((row["source_id"], row["rel_path"]) for row in rows.values())
+        f"JOIN contents ct ON ct.content_hash = d.content_hash "
+        f"AND ct.file_type = d.file_type WHERE c.id IN ({marks})", ids)}
+    attributes = kb.attributes((row["source_id"], row["path"]) for row in rows.values())
     terms = query_terms(query)
     hits: list[SearchHit | CompactHit] = []
     for position, (rowid, score, (keyword_rank, vector_rank)) in enumerate(window, offset + 1):
         row = rows[rowid]
         ranks = SideRanks(keyword=keyword_rank, vector=vector_rank)
-        doc = attributes.get((row["source_id"], row["rel_path"]))
+        doc = attributes.get((row["source_id"], row["path"]))
         text = str(row["text"])
         snippet, highlights = make_snippet(text, terms, snippet_chars)
-        title = (doc.title if doc else None) or row["title"] or row["rel_path"].rsplit("/", 1)[-1]
+        title = (doc.title if doc else None) or row["title"] or row["path"].rsplit("/", 1)[-1]
         partition = None if split is None else split.display(split.of[row["doc_id"]])
         headings = json.loads(row["heading_path"])
         if compact:
@@ -394,8 +394,8 @@ def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include:
             partition=partition, score=round(score, 6), ranks=ranks, title=title,
             snippet=snippet, highlights=highlights if "highlights" in include else None,
             text=(f"{prefix}\n{text}" if prefix else text) if "text" in include else None,
-            citation=KbCitation(source_id=row["source_id"], path=row["rel_path"],
-                                file_path=uri_to_file_path(row["uri"]), page=row["page"],
+            citation=KbCitation(source_id=row["source_id"], path=row["path"],
+                                file_path=kb.file_path(row["source_id"], row["path"]), page=row["page"],
                                 page_end=row["page_end"], location=row["location"],
                                 heading_path=headings, link=doc.link if doc else None),
             indexed_at=row["indexed_at"], metadata={"file_type": row["file_type"]},

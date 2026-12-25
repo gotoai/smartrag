@@ -12,7 +12,6 @@ from smartrag.errors import ConfigError, Conflict, InvalidRequest, KbLocked, Not
 from smartrag.kb import Home, resolve_home
 from smartrag.kb.config import CONFIG_FILE, ConfigDocument, KbConfig, load_config
 from smartrag.kb.lock import LOCK_FILE, kb_lock, read_lock
-from smartrag.kb.uris import location_to_uri, path_to_uri, uri_to_path
 
 
 @pytest.fixture
@@ -118,7 +117,7 @@ def test_new_rejects_remote_options_without_remote(home):
 
 
 def _base(**extra):
-    data = {"version": 1, "id": "legal", "title": "t", "kind": "local",
+    data = {"version": 2, "id": "legal", "title": "t", "kind": "local",
             "embedding": {"provider_id": "custom", "model_profile_id": "p", "base_url": "${U}",
                           "api_key": "${K}", "model_canonical_name": "org/p",
                           "dimensions": 8, "max_input_tokens": 8192}}
@@ -139,7 +138,8 @@ def test_remote_kb_cannot_carry_sources_or_a_further_hop():
     remote = {"endpoint": "https://x.example", "kb": "f", "token": "${T}"}
     with pytest.raises(ValueError, match="managed by its server"):
         KbConfig.model_validate({"id": "f", "title": "f", "kind": "remote", "remote": remote,
-                                 "sources": [{"id": "a", "uri": "file:///tmp"}]})
+                                 "sources": [{"id": "a", "dialect": "local_folder",
+                                              "location": {"path": "/tmp"}}]})
     with pytest.raises(ValueError):
         KbConfig.model_validate({"id": "f", "title": "f", "kind": "remote",
                                  "remote": {**remote, "cascade": "https://y.example"}})
@@ -148,8 +148,62 @@ def test_remote_kb_cannot_carry_sources_or_a_further_hop():
 def test_unknown_keys_and_versions_are_refused():
     with pytest.raises(ValueError):
         KbConfig.model_validate(_base(cascade=True))
-    with pytest.raises(ValueError, match="version 2"):
-        KbConfig.model_validate(_base(version=2))
+    with pytest.raises(ValueError, match="version 3"):
+        KbConfig.model_validate(_base(version=3))
+
+
+def test_a_config_of_0_0_x_is_refused(home):
+    home.new("legal")
+    path = home.project_dir / "legal" / CONFIG_FILE
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# Smart RAG") and "\nversion: 2\n" in text
+    path.write_text(text.replace("version: 2", "version: 1").replace(
+        "sources: []", "sources:\n  - id: docs\n    uri: file:///srv/docs\n"
+                       "    recursive: true"), encoding="utf-8")
+    with pytest.raises(ConfigError, match="made by smartrag 0.0.x") as caught:
+        home.load("legal")
+    assert "uri" not in caught.value.message
+    (listed,) = home.list().kbs
+    assert "0.0.x" in listed.error
+
+
+@pytest.mark.parametrize(("source", "message"), [
+    ({"dialect": "sharepoint", "location": {"site": "x"}},
+     "unknown dialect 'sharepoint'; available: local_folder"),
+    ({"dialect": "local_folder", "location": {"path": "/srv", "uri": "file:///srv"}},
+     "no key 'uri': it takes path"),
+    ({"dialect": "local_folder", "location": {}}, "needs 'path'"),
+    ({"dialect": "local_folder", "location": {"path": "/srv"},
+      "credentials": {"token": "${T}"}}, "no key 'token': it takes none"),
+    ({"dialect": "local_folder", "location": {"path": "/srv"}, "recursive": False},
+     "recursive"),
+    ({"uri": "file:///srv"}, "uri"),
+    ({"dialect": "local_folder", "location": {"path": "/srv"}, "exclude": ["#old"]},
+     "invalid pattern '#old'"),
+    ({"dialect": "local_folder", "location": {"path": "/srv"}, "include": [""]},
+     "invalid pattern ''"),
+])
+def test_a_source_must_fit_its_dialect(source, message):
+    with pytest.raises(ValueError, match=message):
+        KbConfig.model_validate(_base(sources=[{"id": "docs", **source}]))
+
+
+def test_a_secret_of_a_source_is_a_reference(monkeypatch):
+    from smartrag import storage
+    from smartrag.storage import Dialect, Setting, api
+
+    monkeypatch.setattr(api, "_DIALECTS", dict(api._DIALECTS))
+    storage.register(Dialect(
+        name="drive", open=storage.LOCAL_FOLDER.open, location=(Setting("folder"),),
+        credentials=(Setting("client_id"), Setting("client_secret", secret=True))))
+    source = {"id": "docs", "dialect": "drive", "location": {"folder": "contracts"}}
+    config = KbConfig.model_validate(_base(sources=[
+        {**source, "credentials": {"client_id": "app-1", "client_secret": "${DRIVE_SECRET}"}}]))
+    assert config.env_refs() == ["U", "K", "DRIVE_SECRET"]
+    with pytest.raises(ValueError, match="credentials.client_secret must be an environment "
+                                         "variable reference"):
+        KbConfig.model_validate(_base(sources=[
+            {**source, "credentials": {"client_id": "app-1", "client_secret": "s3cret"}}]))
 
 
 def test_env_refs_and_missing():
@@ -315,20 +369,6 @@ def test_live_lock_blocks(tmp_path):
         pass
 
 
-# --- uris --------------------------------------------------------------------------
-
-
-def test_uris_stay_readable_and_round_trip(tmp_path):
-    folder = tmp_path / "規程 2026"
-    uri, path = location_to_uri(str(folder))
-    assert uri == "file://" + folder.resolve().as_posix()
-    assert "%" not in uri and uri_to_path(uri) == path
-    typed = "file://" + folder.resolve().as_posix().replace(" ", "%20")
-    assert location_to_uri(typed)[1] == path
-    assert path_to_uri(path) == uri
-    assert uri_to_path("s3://bucket/x") is None
-
-
 # --- editing config.yaml in place --------------------------------------------------
 
 
@@ -356,7 +396,9 @@ def test_commands_keep_hand_written_comments_and_formatting(home, tmp_path):
                  "  契約書と規程。", "# What this kb contains"):
         assert kept in after, kept
     assert "  - id: docs" in after and "id: sub" not in after
-    assert f"uri: file://{docs.resolve().as_posix()}" in after  # one line, unencoded
+    assert ("  - id: docs\n    dialect: local_folder\n    location:\n"
+            f"      path: {docs.resolve().as_posix()}\n    include:\n") in after
+    assert "credentials" not in after and "recursive" not in after
     assert home.load("legal").sources[0].include == ["**/*.pdf"]
 
 

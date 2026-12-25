@@ -137,6 +137,18 @@ def test_docx_headings_paragraphs_and_tables(tmp_path):
         ("header", "項目\t日数"), ("row", "年休\t10")]
 
 
+def test_slides_have_text_only_when_the_file_holds_some(tmp_path):
+    from pptx import Presentation
+
+    deck = Presentation()
+    deck.slides.add_slide(deck.slide_layouts[5])  # a title placeholder, left empty
+    deck.save(str(tmp_path / "pictures.pptx"))
+    assert not extract(tmp_path / "pictures.pptx").has_text
+    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = "Roadmap"
+    deck.save(str(tmp_path / "titles.pptx"))
+    assert extract(tmp_path / "titles.pptx").has_text
+
+
 def test_pptx_slides_in_position_order_with_notes(tmp_path):
     from pptx import Presentation
     from pptx.util import Inches
@@ -190,6 +202,59 @@ def test_headings_set_paths_and_cut_full_chunks():
                                                 ["第4章 賃金"]]
     assert all(text[c.start:c.end] == c.text for c in chunks)
     assert chunks[1].embed_text() == "第3章 休暇 > 第12条 年休\n" + "い" * 60
+
+
+def test_a_document_of_headings_alone_is_packed_like_text():
+    units = [Unit(f"第{n}章 " + "あ" * 40, "heading", level=1) for n in range(1, 9)]
+    text, chunks = chunk_units(units, CONFIG)
+    assert len(chunks) > 1 and all(c.tokens <= CONFIG.max_tokens for c in chunks)
+    assert all(c.heading_path == [] and c.embed_text() == text[c.start:c.end] for c in chunks)
+    assert "\n".join(c.text for c in chunks) == text == "\n".join(u.text for u in units)
+
+
+def _heading(text, level):
+    return Unit(text, "heading", level=level)
+
+
+def test_a_heading_with_nothing_under_it_is_in_the_text():
+    units = [_heading("Guide", 1), _heading("Empty", 2), _heading("Filled", 2), Unit("b" * 100),
+             _heading("Closing", 2)]
+    text, chunks = chunk_units(units, CONFIG)
+    assert [(c.heading_path, c.text) for c in chunks] == [
+        (["Guide", "Filled"], "Empty\nFilled\n" + "b" * 100 + "\nClosing")]
+    assert all(text[c.start:c.end] == c.text for c in chunks)
+    _text, chunks = chunk_units(units[:1] + units[2:4], CONFIG)  # the OPath carries them all
+    assert [c.text for c in chunks] == ["b" * 100]
+
+
+def test_many_headings_with_nothing_under_them_have_a_chunk_of_their_own():
+    contents = [_heading(f"Chapter {n} " + "x" * 30, 2) for n in range(4)]
+    units = [_heading("Guide", 1), *contents, _heading("Filled", 2), Unit("body")]
+    _text, chunks = chunk_units(units, CONFIG)
+    assert [(c.heading_path, c.text) for c in chunks] == [
+        (["Guide"], "\n".join(u.text for u in contents)), (["Guide", "Filled"], "body")]
+
+
+def test_a_heading_never_joins_the_rows_of_a_large_table():
+    rows = [Unit("r" * 100, "row", group=1, row=n) for n in range(2, 8)]
+    units = [_heading("Empty", 1), _heading("Prices", 1), Unit("h", "header", group=1), *rows,
+             _heading("Closing", 1)]
+    _text, chunks = chunk_units(units, CONFIG)
+    assert [c.text for c in chunks if not c.prefix] == ["Empty", "Closing"]
+    assert all(set(c.text) <= {"r", "\n"} for c in chunks if c.prefix)
+
+
+def test_a_heading_too_long_for_an_opath_is_in_the_text_in_full():
+    long = "x" * 100 + " end"
+    _text, chunks = chunk_units([_heading(long, 1), Unit("body")], _small(
+        target_tokens=60, max_tokens=100, min_tokens=30))
+    assert chunks[0].heading_path == ["x" * 80] and chunks[0].text == long + "\nbody"
+
+
+def test_a_label_of_the_extractor_is_not_put_in_the_text():
+    label = Unit("Slide 1", "heading", level=1, generated=True)
+    _text, chunks = chunk_units([label, _heading("Plan", 1), Unit("body"), label], CONFIG)
+    assert "Slide 1" not in chunks[0].embed_text().split("body")[0]
 
 
 def test_the_embedded_opath_is_shortened_to_fit_its_budget():

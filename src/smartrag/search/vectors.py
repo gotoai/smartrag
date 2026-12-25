@@ -13,7 +13,7 @@ and text hashes; its signature is computed from those alone (read from an index,
 touching a vector), and a partition is rebuilt only when its signature changes. A partition
 under half full is merged with a neighbour when the two fit in one. The signature also names
 the index file (its `index_id`): a rebuilt index can hold the same ids and texts with other
-vectors (`kb reindex --rebuild --from-scratch`), and must not be served the old files.
+vectors (`kb reindex`), and must not be served the old files.
 
 `parts.json` lists the partitions with the vector space and the index generation they were
 checked at. A search whose generation matches uses the files as they are; otherwise it
@@ -130,11 +130,7 @@ def _score(part: _Loaded, query: np.ndarray,
 
 def _signatures(store: SqliteIndex) -> tuple[np.ndarray, np.ndarray]:
     """Every chunk's id, sorted, and a number mixing it with its text hash."""
-    sql = "SELECT id, text_hash FROM chunks INDEXED BY chunks_text_hash"
-    try:
-        cursor = store.db.execute(sql)
-    except sqlite3.OperationalError:  # an index from before the text-hash index
-        cursor = store.db.execute("SELECT id, text_hash FROM chunks")
+    cursor = store.db.execute("SELECT id, text_hash FROM chunks INDEXED BY chunks_text_hash")
     ids_parts: list[np.ndarray] = []
     mix_parts: list[np.ndarray] = []
     while batch := cursor.fetchmany(_BATCH):

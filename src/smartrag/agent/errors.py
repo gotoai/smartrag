@@ -17,6 +17,7 @@ from smartrag.errors import (
     InvalidRequest,
     NotFound,
     SmartRAGError,
+    VersionMismatch,
 )
 
 
@@ -24,7 +25,7 @@ def agent_error(err: Exception, kb_id: str | None = None) -> AgentError:
     if isinstance(err, NotFound) and "chunk_id" in err.details:
         return AgentError(code="not_found", message="No passage with this chunk_id exists.",
                           hint="Use a chunk_id from a search result; search again if needed.")
-    if isinstance(err, (NotFound, IndexNotReady, ConfigError)):
+    if isinstance(err, (NotFound, IndexNotReady, ConfigError, VersionMismatch)):
         # A kb that stopped qualifying is refused like one that never existed.
         return AgentError(code="not_found",
                           message=f"No knowledge base {kb_id!r} is available.",

@@ -2,8 +2,9 @@
 
 A folder mounted from a file server is a local folder too.
 
-* **Location:** one key, `path`, an absolute path. No credentials: the process's own
-  file permissions decide what can be read.
+* **Location:** one key, `path`, stored as a plain absolute path. A person may give a
+  relative path, `~` or a `file://` URI. No credentials: the process's own file
+  permissions decide what can be read.
 * **Key:** the object's path relative to the root, with `/` as separator and the names
   exactly as the file system gives them. The root's key is `.`. The path equals the key.
 * **Content tag:** `<size>:<modified time in nanoseconds>`, both from the `stat` call
@@ -19,9 +20,11 @@ the root. A key is checked to stay inside the root before anything is opened.
 from __future__ import annotations
 
 import os
+import re
 import stat
 from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
+from urllib.parse import unquote
 
 from smartrag.storage.api import (
     DEFAULT_PAGE_SIZE,
@@ -62,7 +65,8 @@ def _raised(exc: OSError, what: str, *, root: bool) -> StorageError:
         if root:
             return SourceUnavailable(f"{what} does not exist (not mounted?)")
         return ObjectNotFound(f"{what} does not exist")
-    return SourceUnavailable(f"{what} cannot be read: {_reason(exc)}")
+    return (SourceUnavailable if root else StorageError)(
+        f"{what} cannot be read: {_reason(exc)}")
 
 
 def _entry(key: str, info: os.stat_result) -> ObjectEntry:
@@ -91,6 +95,16 @@ class LocalFolder:
     def _stat(self, path: Path) -> os.stat_result:
         """The root may be a symbolic link. Nothing under it is followed."""
         return os.stat(path) if path is self.root else os.lstat(path)
+
+    def _failed(self, exc: OSError, what: str, *, root: bool = False) -> StorageError:
+        """The storage error for a failed call. An object that cannot be read because the
+        whole root went away, as an unmounted share does, says so."""
+        if not root:
+            try:
+                os.stat(self.root)
+            except OSError as gone:
+                return _raised(gone, str(self.root), root=True)
+        return _raised(exc, what, root=root)
 
     # --- keys ----------------------------------------------------------------------
 
@@ -126,7 +140,7 @@ class LocalFolder:
             try:
                 mode = os.lstat(folder).st_mode
             except OSError as exc:
-                raise _raised(exc, repr(key), root=False) from exc
+                raise self._failed(exc, repr(key)) from exc
             if not stat.S_ISDIR(mode):
                 raise ObjectNotFound(f"{key!r} is not a folder")
             if matcher.excludes_path(key, folder=True):
@@ -169,7 +183,7 @@ class LocalFolder:
             except OSError as exc:
                 if at_start:
                     what = str(folder) if folder_key == ROOT_KEY else repr(folder_key)
-                    raise _raised(exc, what, root=folder_key == ROOT_KEY) from exc
+                    raise self._failed(exc, what, root=folder_key == ROOT_KEY) from exc
                 outcome.add_error(folder_key, _reason(exc))
                 continue
             at_start = False
@@ -231,7 +245,7 @@ class LocalFolder:
             info = self._stat(path)
         except OSError as exc:
             what = str(path) if key == ROOT_KEY else repr(key)
-            raise _raised(exc, what, root=key == ROOT_KEY) from exc
+            raise self._failed(exc, what, root=key == ROOT_KEY) from exc
         if key == ROOT_KEY:
             return ObjectEntry(key=ROOT_KEY, parent_key=None, name=self.root.name,
                                kind="folder", path=ROOT_KEY, modified_ns=info.st_mtime_ns)
@@ -251,14 +265,14 @@ class LocalFolder:
                 raise ObjectNotFound(f"{key!r} is not a file")
             stream = open(path, "rb")  # noqa: SIM115 - ObjectContent closes it
         except OSError as exc:
-            raise _raised(exc, repr(key), root=False) from exc
+            raise self._failed(exc, repr(key)) from exc
         try:
             info = os.fstat(stream.fileno())
             if byte_range is not None:
                 stream.seek(byte_range[0])
         except OSError as exc:
             stream.close()
-            raise _raised(exc, repr(key), root=False) from exc
+            raise self._failed(exc, repr(key)) from exc
         return ObjectContent(stream, content_tag(info.st_size, info.st_mtime_ns),
                              size=info.st_size, local_path=path,
                              limit=None if byte_range is None else byte_range[1])
@@ -286,4 +300,30 @@ def open_local(location: Mapping[str, str], credentials: Mapping[str, str]) -> L
     raise SettingsError(f"{root} is neither a folder nor a file")
 
 
-LOCAL_FOLDER = Dialect(name="local_folder", open=open_local, location=(Setting("path"),))
+_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
+_WINDOWS_DRIVE = re.compile(r"^/[A-Za-z]:/")
+
+
+def normalize_local(location: Mapping[str, str]) -> dict[str, str]:
+    """`path` as a plain absolute path. A `file://` URI is percent-decoded once. A path
+    that refers to an environment variable is left as it is."""
+    text = location.get("path", "")
+    if not text.strip():
+        raise SettingsError("the path of a local_folder source is empty")
+    if "${" in text:
+        return dict(location)
+    scheme = _SCHEME.match(text)
+    if scheme:
+        if scheme.group(1).lower() != "file":
+            raise SettingsError("a local_folder source is a path or a file:// URI, not "
+                                f"{scheme.group(1).lower()}://")
+        text = unquote(text[len(scheme.group(0)):])
+        if text.startswith("localhost/"):
+            text = text[len("localhost"):]
+        if _WINDOWS_DRIVE.match(text):
+            text = text[1:]
+    return {**location, "path": str(Path(text).expanduser().resolve(strict=False))}
+
+
+LOCAL_FOLDER = Dialect(name="local_folder", open=open_local, location=(Setting("path"),),
+                       normalize=normalize_local)

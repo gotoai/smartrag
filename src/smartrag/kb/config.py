@@ -3,9 +3,10 @@
 One config per kb. The schema enforces three rules from the design
 rather than leaving them to whoever edits the file:
 
-* **Secrets appear only as `${ENV_VAR}` references.** `embedding.api_key` and
-  `remote.token` are rejected if they hold anything else, so a key pasted into the file
-  fails loudly instead of sitting in plain text in the user's home.
+* **Secrets appear only as `${ENV_VAR}` references.** `embedding.api_key`,
+  `remote.token` and the credentials a source's dialect marks as secret are rejected if
+  they hold anything else, so a key pasted into the file fails loudly instead of sitting
+  in plain text in the user's home.
 * **A remote kb is one hop and nothing more.** `kind: remote` carries an endpoint, the
   kb's id on that server and a token reference; it has no sources, no store and
   no field through which a further hop could be expressed. Unknown keys are refused, so
@@ -34,9 +35,10 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 
 from smartrag.embedding.resolve import resolve
 from smartrag.errors import ConfigError
+from smartrag.storage import Dialect, check_patterns, get_dialect
 
 CONFIG_FILE = "config.yaml"
-CONFIG_VERSION = 1
+CONFIG_VERSION = 2
 DEFAULT_PROVIDER = "gotoai"
 DEFAULT_MODEL = "ruri-v3-310m@8k"
 """What `kb new` writes when no provider and model are given."""
@@ -200,12 +202,31 @@ class ChunkConfig(_Strict):
         return self
 
 
+def check_secret_refs(dialect: Dialect, location: dict[str, str],
+                      credentials: dict[str, str]) -> None:
+    """Raise `ValueError` unless every setting the dialect marks as secret is a `${VAR}`
+    reference."""
+    for block, settings, values in (("location", dialect.location, location),
+                                    ("credentials", dialect.credentials, credentials)):
+        for setting in settings:
+            if setting.secret and setting.name in values:
+                try:
+                    _secret_ref(values[setting.name])
+                except ValueError as exc:
+                    raise ValueError(f"{block}.{setting.name} {exc}") from exc
+
+
 class SourceConfig(_Strict):
-    """A registered root that `sync` follows. v1 supports local paths (`file://`)."""
+    """A place in some storage that `sync` follows, with its subfolders.
+
+    `dialect` names the kind of storage; `location` and `credentials` hold the dialect's
+    own keys (`smartrag.storage`). `include` and `exclude` are patterns in the
+    `.gitignore` idioms (`smartrag.storage.patterns`)."""
 
     id: str
-    uri: str
-    recursive: bool = True
+    dialect: str
+    location: dict[str, str]
+    credentials: dict[str, str] = Field(default_factory=dict)
     include: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
 
@@ -213,6 +234,19 @@ class SourceConfig(_Strict):
     @classmethod
     def _valid_id(cls, value: str) -> str:
         return check_id(value, "source id")
+
+    @model_validator(mode="after")
+    def _fits_dialect(self) -> SourceConfig:
+        dialect = get_dialect(self.dialect)
+        dialect.check_settings(self.location, self.credentials)
+        check_secret_refs(dialect, self.location, self.credentials)
+        return self
+
+    @field_validator("include", "exclude")
+    @classmethod
+    def _patterns(cls, value: list[str]) -> list[str]:
+        check_patterns(value)
+        return value
 
 
 class RemoteConfig(_Strict):
@@ -384,6 +418,9 @@ def describe_validation_error(error: ValidationError) -> str:
 def parse_config(data: Any, origin: str) -> KbConfig:
     if not isinstance(data, dict):
         raise ConfigError(f"{origin}: expected a mapping at the top level")
+    if data.get("version") == 1:
+        raise ConfigError(f"{origin}: this kb was made by smartrag 0.0.x, which this "
+                          "version does not read; make the kb again", {"path": origin})
     try:
         return KbConfig.model_validate(data)
     except ValidationError as exc:
@@ -417,7 +454,10 @@ def _block_seq(items: list[Any]) -> CommentedSeq:
 
 
 def _source_map(source: SourceConfig) -> CommentedMap:
-    node = CommentedMap([("id", source.id), ("uri", source.uri), ("recursive", source.recursive)])
+    node = CommentedMap([("id", source.id), ("dialect", source.dialect),
+                         ("location", CommentedMap(source.location))])
+    if source.credentials:
+        node["credentials"] = CommentedMap(source.credentials)
     if source.include:
         node["include"] = _block_seq(list(source.include))
     if source.exclude:
@@ -481,14 +521,16 @@ class ConfigDocument:
             data.yaml_set_comment_before_after_key(
                 "embedding", before="Where vectors come from: a provider and one of its "
                                     "models (`smartrag run provider list`). A model in "
-                                    "another vector space means `kb reindex --rebuild`. "
+                                    "another vector space means `kb reindex`. "
                                     "parallelism: embedding requests in flight at once "
                                     "during sync; raise it for a remote endpoint.")
             data["chunk"] = CommentedMap(model.chunk.model_dump(mode="json"))
             data["sources"] = _block_seq([_source_map(s) for s in model.sources])
             data.yaml_set_comment_before_after_key(
-                "sources", before="Folders `kb sync` follows. Edit with `smartrag run source "
-                                  "add|remove`, or by hand.")
+                "sources", before="What `kb sync` follows, subfolders included. Edit with "
+                                  "`smartrag run source add|set|remove`, or by hand. "
+                                  "include and exclude are patterns as in a .gitignore "
+                                  "file.")
             data["agent"] = CommentedMap(model.agent.model_dump(mode="json"))
             data.yaml_set_comment_before_after_key(
                 "agent", before="What agents see beyond every document's attributes. "

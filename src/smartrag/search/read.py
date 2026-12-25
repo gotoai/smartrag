@@ -16,17 +16,16 @@ import sqlite3
 
 from smartrag.errors import ChunkSuperseded, InvalidRequest, NotFound
 from smartrag.kb.home import Home
-from smartrag.kb.uris import uri_to_file_path
 from smartrag.paging import binding as request_binding
 from smartrag.search.common import decode_cursor, encode_cursor, open_kb
 from smartrag.search.models import KbCitation, KbReadResponse, ReadChunk, ReadScope
 
 _CHUNK_SQL = (
     "SELECT c.id, c.chunk_id, c.doc_id, c.ordinal, c.prefix, c.heading_path, c.page, "
-    "c.page_end, c.location, d.source_id, d.rel_path, d.uri, d.title, d.indexed_at, "
+    "c.page_end, c.location, d.source_id, d.path, d.title, d.indexed_at, "
     "substr(ct.text, c.start + 1, c.end - c.start) AS text "
     "FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
-    "JOIN contents ct ON ct.content_hash = d.content_hash ")
+    "JOIN contents ct ON ct.content_hash = d.content_hash AND ct.file_type = d.file_type ")
 
 
 def read_chunk(home: Home, kb_id: str, chunk_id: str, *, scope: ReadScope = "chunk",
@@ -87,13 +86,13 @@ def read_chunk(home: Home, kb_id: str, chunk_id: str, *, scope: ReadScope = "chu
                 chunk_id=row["chunk_id"], ordinal=row["ordinal"], text=text,
                 prefix=row["prefix"] or "", heading_path=json.loads(row["heading_path"]),
                 page=row["page"], page_end=row["page_end"], location=row["location"]))
-        doc = kb.attributes([(anchor["source_id"], anchor["rel_path"])]).get(
-            (anchor["source_id"], anchor["rel_path"]))
+        doc = kb.attributes([(anchor["source_id"], anchor["path"])]).get(
+            (anchor["source_id"], anchor["path"]))
         return KbReadResponse(
             kb=kb_id, chunk_id=chunk_id, doc_id=anchor["doc_id"], scope=scope,
-            title=(doc.title if doc else None) or anchor["title"] or anchor["rel_path"].rsplit("/", 1)[-1],
-            citation=KbCitation(source_id=anchor["source_id"], path=anchor["rel_path"],
-                                file_path=uri_to_file_path(anchor["uri"]), page=anchor["page"],
+            title=(doc.title if doc else None) or anchor["title"] or anchor["path"].rsplit("/", 1)[-1],
+            citation=KbCitation(source_id=anchor["source_id"], path=anchor["path"],
+                                file_path=kb.file_path(anchor["source_id"], anchor["path"]), page=anchor["page"],
                                 page_end=anchor["page_end"], location=anchor["location"],
                                 heading_path=json.loads(anchor["heading_path"]),
                                 link=doc.link if doc else None),

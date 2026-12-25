@@ -119,3 +119,19 @@ def test_the_outcome_is_known_only_after_the_last_page():
 def test_a_page_holds_at_least_one_entry():
     with pytest.raises(ValueError, match="page_size"):
         list(compare(listing(), Stored({}), page_size=0))
+
+
+def test_every_gives_folders_and_unchanged_objects_as_unknown():
+    listed = listing([folder("sub"), file("same.txt", "2:2")],
+                     [file("edited.txt", "9:9"), file("new.txt", "1:1")])
+    kinds, outcome = delta(listed, {"same.txt": "2:2", "edited.txt": "3:3", "gone.txt": "4:4"},
+                           every=True)
+    assert kinds == [("unknown", "sub"), ("unknown", "same.txt"), ("modified", "edited.txt"),
+                     ("new", "new.txt"), ("deleted", "gone.txt")]
+    assert outcome.listing is not None
+
+
+def test_every_keeps_to_the_page_size():
+    listed = listing([folder("a"), folder("b"), file("c", "1:1")])
+    pages = list(Delta(compare(listed, Stored({"c": "1:1"}), page_size=2, every=True)))
+    assert [len(page) for page in pages] == [2, 1]

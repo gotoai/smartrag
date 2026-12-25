@@ -62,7 +62,9 @@ class AccessDenied(StorageError):
 
 class SourceUnavailable(StorageError):
     """The source cannot be reached now: a share that is not mounted, a service that does
-    not answer. Nothing can be concluded about what the source holds."""
+    not answer. Nothing can be concluded about what the source holds. A sync tries again,
+    and then leaves the rest of the source for the next one. A problem with one object
+    alone is another `StorageError`: it fails that object and the sync goes on."""
 
 
 class SettingsError(ValueError):
@@ -82,7 +84,8 @@ class ObjectEntry:
     name: str
     kind: ObjectKind
     path: str | None = None
-    """None when the dialect does not know it."""
+    """None when the dialect does not know it. Patterns apply to paths, so the caller
+    derives the path from the folders and checks the patterns itself."""
     size: int | None = None
     """Bytes; files only."""
     modified_ns: int | None = None
@@ -141,14 +144,15 @@ class DeltaOutcome:
     """What a delta knows once its last page is out."""
 
     token: str
-    """The token for the next call."""
+    """The token for the next call. The caller stores it only when `complete` is true."""
     complete: bool = True
     """False if part of the source could not be read; the delta then holds no `deleted`
     entry that was concluded from an object's absence."""
     unseen: int = 0
     """Stored objects that an incomplete listing did not show: gone, or only unread."""
     listing: ListOutcome | None = None
-    """The outcome of the full listing, when the delta was computed from one."""
+    """The outcome of the full listing, when the delta was computed from one. The folders
+    of such a delta are then all the folders there are."""
 
 
 _T = TypeVar("_T")
@@ -285,7 +289,14 @@ class Connection(Protocol):
                    include: Sequence[str] = ()) -> Delta:
         """The objects under the root that changed since `token`, with the token for the
         next call. With `START_TOKEN`, and nothing stored, every object is listed. An
-        object the patterns leave out counts as not existing."""
+        object the patterns leave out counts as not existing.
+
+        A dialect whose storage keeps a change log answers from it. For `START_TOKEN`,
+        and for a token its log no longer covers, it lists everything and calls `compare`
+        with `every`. An object that is renamed or moved keeps its key; a renamed or
+        moved folder may be reported alone, without what is in it, and so may a deleted
+        one. Entries without a path are given without regard to the patterns, and every
+        folder above such an object must be reported in this delta or an earlier one."""
         ...
 
     def get_object_attributes(self, key: str) -> ObjectEntry:
@@ -332,6 +343,9 @@ class Dialect:
     open: OpenFunction
     location: tuple[Setting, ...]
     credentials: tuple[Setting, ...] = ()
+    normalize: Callable[[Mapping[str, str]], dict[str, str]] | None = None
+    """Turns a location as a person gives it into the form that is stored. It raises
+    `SettingsError` for a location that can never be a source."""
 
     def __post_init__(self) -> None:
         if not _DIALECT_NAME.match(self.name):
@@ -344,6 +358,10 @@ class Dialect:
         text values, and every required key."""
         _check_keys(self.name, "location", self.location, location)
         _check_keys(self.name, "credentials", self.credentials, credentials or {})
+
+    def normalized(self, location: Mapping[str, str]) -> dict[str, str]:
+        """The location in the form that is stored."""
+        return dict(location) if self.normalize is None else self.normalize(location)
 
 
 def _check_keys(dialect: str, block: str, accepted: tuple[Setting, ...],

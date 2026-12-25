@@ -130,7 +130,8 @@ def extract_pptx(path: Path) -> Extracted:
         title_shape = slide.shapes.title
         title = title_shape.text_frame.text.strip() if title_shape is not None else ""
         extracted.units.append(Unit(title or f"Slide {number}", "heading", level=1,
-                                    page=number, location=f"slide {number}"))
+                                    page=number, location=f"slide {number}",
+                                    generated=not title))
         for shape in _shapes(slide.shapes):
             if title_shape is not None and shape.shape_id == title_shape.shape_id:
                 continue

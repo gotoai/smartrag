@@ -7,7 +7,7 @@ import pytest
 from smartrag.errors import InvalidRequest
 from smartrag.extract.units import EXTRACTOR_EXTENSIONS
 from smartrag.kb.filetypes import ALL_TYPES, FILE_TYPES, OTHER_TEXT, type_patterns, types_of
-from smartrag.kb.sources import compile_glob
+from smartrag.storage import Matcher
 
 
 def test_the_groups_cover_every_extractor():
@@ -28,8 +28,10 @@ def test_with_the_other_text_files_the_rest_is_excluded():
 def test_without_the_other_text_files_only_the_chosen_are_included():
     include, exclude = type_patterns(["pdf", "word"])
     assert include == ["**/*.pdf", "**/*.docx", "**/*.docm"] and exclude == []
-    assert compile_glob(include[0]).match("報告/2024/REPORT.PDF")
-    assert compile_glob(include[0]).match("top.pdf")
+    matcher = Matcher(include=include)
+    assert matcher.includes("報告/2024/REPORT.PDF")
+    assert matcher.includes("top.pdf")
+    assert not matcher.includes("top.pdf.txt")
 
 
 @pytest.mark.parametrize(("types", "message"), [([], "at least one"), (["pdf", "gif"], "gif")])

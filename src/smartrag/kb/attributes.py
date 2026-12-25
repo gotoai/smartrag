@@ -1,8 +1,9 @@
-"""Attributes: what a publisher says about each document, in a folder beside the source.
+"""Attributes: what a publisher says about each document, in a folder of the source.
 
-A source folder `<name>` has its attributes in the sibling folder `<name>.attributes/`,
-named after the folder, not the kb's source id. The location is fixed; nothing configures
-it. The folder holds two files:
+A source's attributes are in the folder `.attributes/` directly in the source folder. The
+location is fixed; nothing configures it. It is read through the source's storage dialect,
+so it works the same on every storage. A one-file source has no attributes. The folder
+holds two files:
 
 * `attributes.jsonl`: one JSON object per line, one document each.
   * `path` (required): the document's path relative to the source folder, `/`-separated,
@@ -41,6 +42,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -48,11 +50,12 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from smartrag.kb.models import AttributesSync
+from smartrag.storage import Connection, ObjectEntry, SourceUnavailable, StorageError
 
 if TYPE_CHECKING:
     from smartrag.index import SqliteIndex
 
-FOLDER_SUFFIX = ".attributes"
+FOLDER_NAME = ".attributes"
 ROWS_FILE = "attributes.jsonl"
 SCHEMA_FILE = "schema.json"
 
@@ -89,8 +92,8 @@ def normalize_path(path: str) -> str:
 
 
 def attributes_dir(root: Path) -> Path:
-    """Where a source folder's attributes live."""
-    return root.parent / f"{root.name}{FOLDER_SUFFIX}"
+    """Where a local source folder's attributes live."""
+    return root / FOLDER_NAME
 
 
 def is_date(text: str) -> bool:
@@ -140,6 +143,68 @@ class Unreadable(Exception):
     """`attributes.jsonl` cannot be read at all."""
 
 
+# --- the folder --------------------------------------------------------------------
+
+
+@dataclass
+class Folder:
+    """The bytes of an attributes folder's files."""
+
+    rows: bytes
+    schema: bytes | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+def _find(connection: Connection, folder_key: str, kind: str,
+          names: tuple[str, ...]) -> dict[str, ObjectEntry]:
+    """The objects of that kind and those names directly in a folder. An object that is
+    not found counts as absent only when the whole folder was listed."""
+    found: dict[str, ObjectEntry] = {}
+    listing = connection.list_object(folder_key)
+    try:
+        for entry in listing.entries():
+            if entry.kind == kind and entry.name in names:
+                found.setdefault(entry.name, entry)
+                if len(found) == len(names):
+                    return found
+        if not listing.outcome.complete:
+            raise StorageError("the folder could not be listed completely")
+    finally:
+        listing.close()
+    return found
+
+
+def _bytes(connection: Connection, entry: ObjectEntry) -> bytes:
+    with connection.read_object(entry.key) as content:
+        return content.read()
+
+
+def load_folder(connection: Connection) -> Folder | None:
+    """Read a source's attributes folder; None when it has none. Raises `StorageError`
+    when the storage does not give it, `Unreadable` when it has no `attributes.jsonl`."""
+    if connection.root_kind != "folder":
+        return None
+    place = _find(connection, connection.root_key, "folder", (FOLDER_NAME,)).get(FOLDER_NAME)
+    if place is None:
+        return None
+    files = _find(connection, place.key, "file", (ROWS_FILE, SCHEMA_FILE))
+    if ROWS_FILE not in files:
+        raise Unreadable(f"{ROWS_FILE} does not exist")
+    folder = Folder(_bytes(connection, files[ROWS_FILE]))
+    if SCHEMA_FILE in files:
+        try:
+            folder.schema = _bytes(connection, files[SCHEMA_FILE])
+        except SourceUnavailable:
+            raise
+        except (OSError, StorageError) as exc:
+            folder.warnings.append(_no_schema(exc))
+    return folder
+
+
+def _no_schema(exc: Exception) -> str:
+    return f"{SCHEMA_FILE} cannot be read ({exc}); the attributes are read without it"
+
+
 # --- schema ------------------------------------------------------------------------
 
 
@@ -153,14 +218,13 @@ def _scalar_of(kind: str, value: object) -> bool:
             or (isinstance(value, float) and value.is_integer())}[kind]
 
 
-def read_schema(path: Path, warnings: list[str]) -> dict[str, dict[str, Any]] | None:
+def read_schema(raw: bytes, warnings: list[str]) -> dict[str, dict[str, Any]] | None:
     """The declared properties, keyed by the publisher's names; None if there is no usable
     schema. Each problem drops only what it concerns, with a warning."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
-        warnings.append(f"{SCHEMA_FILE} cannot be read ({exc}); the attributes are read "
-                        "without it")
+        data = json.loads(raw.decode("utf-8-sig"))
+    except ValueError as exc:  # UnicodeDecodeError is a ValueError
+        warnings.append(_no_schema(exc))
         return None
     properties = data.get("properties") if isinstance(data, dict) else None
     if not isinstance(properties, dict):
@@ -285,16 +349,15 @@ def _as_string(value: Attribute) -> Attribute:
     return json.dumps(value)  # true, 7203, 1.5: the form the publisher wrote
 
 
-def read_folder(folder: Path, files: set[str] | None) -> ReadAttributes:
-    """Read and check a source's attributes folder. `files` are the source's files as NFC
+def read_folder(folder: Folder, files: set[str] | None) -> ReadAttributes:
+    """Check the content of a source's attributes folder. `files` are the source's files as NFC
     paths; a row for any other path is skipped (None: no such check). Raises `Unreadable`
     when `attributes.jsonl` cannot be read at all."""
-    warnings: list[str] = []
-    schema_path = folder / SCHEMA_FILE
-    declared = read_schema(schema_path, warnings) if schema_path.is_file() else None
+    warnings = list(folder.warnings)
+    declared = read_schema(folder.schema, warnings) if folder.schema is not None else None
     try:
-        text = (folder / ROWS_FILE).read_text(encoding="utf-8-sig")
-    except (OSError, ValueError) as exc:
+        text = folder.rows.decode("utf-8-sig")
+    except ValueError as exc:
         raise Unreadable(f"{ROWS_FILE} cannot be read ({exc})") from exc
 
     lines, values = _Problems(), _Problems()
@@ -366,31 +429,34 @@ def read_folder(folder: Path, files: set[str] | None) -> ReadAttributes:
 # --- applying during sync -----------------------------------------------------------
 
 
-def sync_attributes(store: SqliteIndex | None, source_id: str, root: Path,
-                    files: set[str] | None, *, dry_run: bool) -> AttributesSync:
-    """Bring a source's attributes in the index in line with its folder. `files` are the
-    source's listed files as NFC paths; None when the listing was incomplete, in which case
-    nothing changes."""
-    folder = attributes_dir(root)
-    report = AttributesSync(source=source_id, folder=str(folder), status="none")
+def sync_attributes(store: SqliteIndex | None, source_id: str, place: str,
+                    load: Callable[[], Folder | None], files: set[str] | None, *,
+                    dry_run: bool) -> AttributesSync:
+    """Bring a source's attributes in the index in line with its folder, which `load` reads
+    (`load_folder`) and `place` names for the report. `files` are the source's listed files
+    as NFC paths; None when the listing was incomplete, in which case nothing changes."""
+    report = AttributesSync(source=source_id, folder=place, status="none")
     previous = store.attribute_sets().get(source_id) if store is not None else None
     if files is None:
         report.status = "kept"
         report.warnings.append("the source's listing was incomplete; its attributes were "
                                "not checked")
         return report
-    if not folder.exists():
+    try:
+        folder = load()
+        read = read_folder(folder, files) if folder is not None else None
+    except (Unreadable, StorageError, OSError) as exc:
+        report.status = "kept"
+        reason = (str(exc) if isinstance(exc, Unreadable)
+                  else f"{FOLDER_NAME} cannot be read ({exc})")
+        report.warnings.append(f"{reason}; " + ("the attributes applied before are kept"
+                                                if previous is not None else "none applied"))
+        return report
+    if read is None:
         if previous is not None:
             report.status = "removed"
             if store is not None and not dry_run:
                 store.delete_attributes(source_id)
-        return report
-    try:
-        read = read_folder(folder, files)
-    except Unreadable as exc:
-        report.status = "kept"
-        report.warnings.append(f"{exc}; " + ("the attributes applied before are kept"
-                                             if previous is not None else "none applied"))
         return report
     report.rows = len(read.rows)
     report.keys = read.keys

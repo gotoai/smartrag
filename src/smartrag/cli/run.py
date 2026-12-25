@@ -54,6 +54,7 @@ from smartrag.kb.config import (
     ENV_REF,
     MAX_EMBEDDING_PARALLELISM,
 )
+from smartrag.kb.connect import location_text
 from smartrag.kb.models import (
     ChunkSettings,
     EndpointSettings,
@@ -70,7 +71,8 @@ from smartrag.kb.models import (
     SourceUpdated,
     SyncReport,
 )
-from smartrag.kb.reindex import reindex_rebuild, reindex_stale
+from smartrag.kb.reindex import reindex
+from smartrag.kb.sources import storage_settings
 from smartrag.kb.sync import sync_kb
 from smartrag.search import (
     KbReadResponse,
@@ -81,12 +83,13 @@ from smartrag.search import (
 )
 from smartrag.search.attributes import attr_options
 from smartrag.search.models import CompactHit
+from smartrag.storage import dialect_names, get_dialect
 
 run_app = typer.Typer(help="Run one command and exit (non-interactive).",
                       no_args_is_help=True, add_completion=False)
 kb_app = typer.Typer(help="Knowledge bases: list, create, inspect, remove.",
                      no_args_is_help=True)
-source_app = typer.Typer(help="A kb's sources: the folders `sync` follows.",
+source_app = typer.Typer(help="A kb's sources: the places in a storage that `sync` follows.",
                          no_args_is_help=True)
 provider_app = typer.Typer(help="Embedding providers and their models (the catalog).",
                            no_args_is_help=True)
@@ -122,7 +125,7 @@ def _state(ctx: typer.Context) -> RunState:
 
 @kb_app.command("list")
 def kb_list(ctx: typer.Context) -> None:
-    """List the kbs in the home."""
+    """List the kbs of the project."""
     state = _state(ctx)
     invoke(state, state.home.list, _render_kb_list)
 
@@ -318,9 +321,6 @@ def kb_sync(
                                help="Sync only this source [default: all]."),
     dry_run: bool = typer.Option(False, "--dry-run",
                                  help="List, extract and chunk; embed and write nothing."),
-    force: bool = typer.Option(False, "--force",
-                               help="Re-extract files even if unchanged. Unchanged chunks "
-                                    "keep their vectors."),
     exit_with_parent: TrueFalse = typer.Option(
         TrueFalse.false, "--exit-with-parent", case_sensitive=False,
         help="true: stop cleanly when stdin closes, which is how a parent app (for example Kari) says "
@@ -338,16 +338,17 @@ def kb_sync(
              "back off, honour Retry-After, split requests too big for a per-minute limit, "
              "keep fewer in flight. false: stop at the first one."),
 ) -> None:
-    """Bring the kb's index in line with its sources.
+    """Bring the kb's index in line with its sources: only what is new, changed or
+    deleted since the last sync is processed.
 
-    Exit codes: 0 done; 1 failed; 3 done, but some files were skipped or failed;
-    130 interrupted. Running it again resumes where an interrupted sync stopped."""
+    Exit codes: 0 done; 1 failed, or a source could not be read (the others are synced);
+    3 done, but some files were skipped or failed; 130 interrupted. Running it again resumes where an interrupted sync stopped."""
     state = _state(ctx)
     if exit_with_parent:
         _stop_when_stdin_closes()
     try:
         with _progress(state, refresh) as progress:
-            report = sync_kb(state.home, kb, source=source, dry_run=dry_run, force=force,
+            report = sync_kb(state.home, kb, source=source, dry_run=dry_run,
                              progress=progress, embedding_parallelism=embedding_parallelism,
                              adapt_to_rate_limit=bool(adapt_to_rate_limit))
     except SmartRAGError as err:
@@ -379,19 +380,12 @@ def _print_report(state: RunState, report: SyncReport,
 def kb_reindex(
     ctx: typer.Context,
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
-    refresh_stale_only: bool = typer.Option(
-        False, "--refresh-stale-only",
-        help="Re-process only the documents built by an older pipeline version; new, changed "
-             "and deleted files are left for the next sync."),
-    rebuild: bool = typer.Option(False, "--rebuild",
-                                 help="Build a fresh index beside the live one, then swap it in. "
-                                      "Also how a kb changes its embedding model."),
+    reuse_unchanged: TrueFalse = typer.Option(
+        TrueFalse.false, "--reuse-unchanged", case_sensitive=False,
+        help="true: a chunk whose text is the same as in the old index keeps its vector, and "
+             "only the others are embedded. false: every chunk is embedded again."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Report the work; change nothing."),
-    from_scratch: bool = typer.Option(
-        False, "--from-scratch",
-        help="With --rebuild: discard a stopped rebuild and reuse no vectors, so every chunk "
-             "is embedded again (it costs the full embedding)."),
-    yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation (--rebuild)."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation."),
     exit_with_parent: TrueFalse = typer.Option(TrueFalse.false, "--exit-with-parent",
                                                case_sensitive=False,
                                                help="true: stop cleanly when stdin closes."),
@@ -406,36 +400,26 @@ def kb_reindex(
              "back off, honour Retry-After, split requests too big for a per-minute limit, "
              "keep fewer in flight. false: stop at the first one."),
 ) -> None:
-    """Re-process stale documents, or rebuild the index. Give exactly one of --refresh-stale-only and
-    --rebuild. Exit codes as `kb sync`."""
+    """Build the index again from every file of the kb's sources, beside the live one, and
+    swap it in when it is complete. Also how a kb changes its embedding model or its chunk
+    sizes. A stopped reindex keeps the old index and starts from the beginning next time.
+
+    Exit codes as `kb sync`."""
     state = _state(ctx)
-    if refresh_stale_only == rebuild:
-        raise typer.BadParameter("give exactly one of --refresh-stale-only and --rebuild",
-                                 param_hint="--refresh-stale-only / --rebuild")
-    if from_scratch and not rebuild:
-        raise typer.BadParameter("--from-scratch goes with --rebuild",
-                                 param_hint="--from-scratch")
     if exit_with_parent:
         _stop_when_stdin_closes()
     try:
-        if not refresh_stale_only and not dry_run:
-            confirm(state, yes, f"Rebuild the index of kb {kb!r} from scratch? Every file is "
-                                "read and every chunk embedded again, at the full embedding "
-                                "cost. Search keeps working meanwhile." if from_scratch else
-                                f"Rebuild the index of kb {kb!r}? Every file is read and "
-                                "processed again (a stopped rebuild is continued); vectors "
-                                "are reused where the vector space is unchanged. Search "
-                                "keeps working meanwhile.")
+        if not dry_run:
+            cost = ("only chunks whose text changed are embedded" if reuse_unchanged else
+                    "every chunk embedded again, at the full embedding cost")
+            confirm(state, yes, f"Reindex kb {kb!r}? Every file is read again and {cost}. "
+                                "Search keeps working meanwhile. If the run is stopped, its "
+                                "work is lost and the old index stays.")
         with _progress(state) as progress:
-            if refresh_stale_only:
-                report = reindex_stale(state.home, kb, dry_run=dry_run, progress=progress,
-                                       embedding_parallelism=embedding_parallelism,
-                                       adapt_to_rate_limit=bool(adapt_to_rate_limit))
-            else:
-                report = reindex_rebuild(state.home, kb, dry_run=dry_run, progress=progress,
-                                         embedding_parallelism=embedding_parallelism,
-                                         adapt_to_rate_limit=bool(adapt_to_rate_limit),
-                                         from_scratch=from_scratch)
+            report = reindex(state.home, kb, reuse_unchanged=bool(reuse_unchanged),
+                             dry_run=dry_run, progress=progress,
+                             embedding_parallelism=embedding_parallelism,
+                             adapt_to_rate_limit=bool(adapt_to_rate_limit))
     except SmartRAGError as err:
         emit_error(state.format, err)
         raise typer.Exit(1) from None
@@ -516,7 +500,8 @@ def kb_search(
     source: list[str] = typer.Option(None, "--source", help="Only this source. Repeatable."),
     file_type: list[str] = typer.Option(None, "--type",
                                         help="Only this file type, e.g. pdf. Repeatable."),
-    path: str = typer.Option(None, "--path", help="Only files under this folder of the source."),
+    path: str = typer.Option(None, "--path", help="Only files whose path inside their source starts with "
+                                                        "this; end it with / for a folder."),
     modified_after: datetime = typer.Option(None, "--modified-after", formats=_DATE_FORMATS,
                                             help="Files modified on or after this date."),
     modified_before: datetime = typer.Option(None, "--modified-before", formats=_DATE_FORMATS,
@@ -596,29 +581,75 @@ def source_list(ctx: typer.Context,
     invoke(state, lambda: list_sources(state.home, kb), _render_source_list)
 
 
+def _json_object(text: str | None, option: str, dialect: str | None) -> dict[str, str] | None:
+    """The value of `--location` or `--credentials`: one JSON object with text values."""
+    if text is None:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
+        keys = ""
+        if dialect in dialect_names():
+            block = getattr(get_dialect(dialect), option.lstrip("-"))
+            keys = f"; {dialect} takes {', '.join(s.name for s in block) or 'none'}"
+        raise typer.BadParameter(
+            f"give one JSON object with text values, such as '{{\"key\": \"value\"}}'{keys}",
+            param_hint=option)
+    return value
+
+
+def _storage_options(path: str | None, dialect: str | None, location: str | None,
+                     credentials: str | None) -> tuple[dict[str, str] | None,
+                                                       dict[str, str] | None]:
+    """The parsed `--location` and `--credentials`, refused here when the dialect does not
+    accept them, so that a wrong command line exits 2."""
+    where = _json_object(location, "--location", dialect)
+    signing = _json_object(credentials, "--credentials", dialect)
+    try:
+        storage_settings(path, dialect, where, signing)
+    except SmartRAGError as err:
+        raise typer.BadParameter(err.message) from None
+    return where, signing
+
+
 @source_app.command("add")
 def source_add(
     ctx: typer.Context,
-    location: str = typer.Argument(..., help="A folder or file: a path or a file:// URI."),
+    path: str = typer.Argument(None, metavar="PATH",
+                               help="A local folder or file: a path or a file:// URI. The "
+                                    "short form of --dialect local_folder --location "
+                                    "'{\"path\": PATH}'."),
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
     source: str = typer.Option(..., "--source", help="Id for the new source."),
+    dialect: str = typer.Option(None, "--dialect",
+                                help=f"The kind of storage: {', '.join(dialect_names())}."),
+    location: str = typer.Option(None, "--location", metavar="JSON",
+                                 help="Where the source is in that storage: one JSON object "
+                                      "with the dialect's keys."),
+    credentials: str = typer.Option(None, "--credentials", metavar="JSON",
+                                    help="What the dialect needs to sign in: one JSON object. "
+                                         "A secret is written as ${VAR}, in single quotes."),
     include: list[str] = typer.Option(None, "--include",
-                                      help="Only files matching this glob, e.g. '**/*.pdf'. "
-                                           "Repeatable."),
+                                      help="Only files this pattern matches, written as in a "
+                                           ".gitignore file, e.g. '*.pdf'. Repeatable."),
     exclude: list[str] = typer.Option(None, "--exclude",
-                                      help="Skip files matching this glob. Repeatable."),
-    recursive: TrueFalse = typer.Option(TrueFalse.true, "--recursive", case_sensitive=False,
-                                        help="Include subfolders."),
+                                      help="Leave out what this pattern matches, written as "
+                                           "in a .gitignore file, e.g. 'drafts/'. "
+                                           "Repeatable."),
     allow_missing: TrueFalse = typer.Option(TrueFalse.false, "--allow-missing",
                                             case_sensitive=False,
-                                            help="true: accept a path that does not exist now "
+                                            help="true: do not open the storage to check it "
                                                  "(e.g. a share that is not mounted)."),
 ) -> None:
-    """Register a folder (or file) that `sync` will follow. Nothing is copied."""
+    """Register a place that `sync` will follow, with its subfolders. Nothing is copied."""
     state = _state(ctx)
-    invoke(state, lambda: add_source(state.home, kb, source, location,
-                                     recursive=bool(recursive), include=include or [],
-                                     exclude=exclude or [], allow_missing=bool(allow_missing)),
+    where, signing = _storage_options(path, dialect, location, credentials)
+    invoke(state, lambda: add_source(state.home, kb, source, path, dialect=dialect,
+                                     location=where, credentials=signing,
+                                     include=include or [], exclude=exclude or [],
+                                     allow_missing=bool(allow_missing)),
            _render_source_added)
 
 
@@ -628,25 +659,32 @@ def source_set(
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
     source: str = typer.Option(..., "--source", help="The source's id."),
     include: list[str] = typer.Option(None, "--include",
-                                      help="Replace the include globs. Repeatable; "
+                                      help="Replace the include patterns. Repeatable; "
                                            "--include= (empty) clears them."),
     exclude: list[str] = typer.Option(None, "--exclude",
-                                      help="Replace the exclude globs. Repeatable; "
+                                      help="Replace the exclude patterns. Repeatable; "
                                            "--exclude= (empty) clears them."),
-    recursive: TrueFalse = typer.Option(None, "--recursive", case_sensitive=False,
-                                        help="Include subfolders."),
+    location: str = typer.Option(None, "--location", metavar="JSON",
+                                 help="Replace the location: one JSON object with the "
+                                      "dialect's keys."),
+    credentials: str = typer.Option(None, "--credentials", metavar="JSON",
+                                    help="Replace the credentials: one JSON object. A secret "
+                                         "is written as ${VAR}, in single quotes."),
 ) -> None:
-    """Change a source's patterns or recursion; what is not given stays. The next sync
-    adds the files that now match and removes the documents of those that no longer do."""
+    """Change a source's settings, each as a whole; what is not given stays. The next sync
+    adds the files that are now listed and removes the documents of those that no longer
+    are."""
     state = _state(ctx)
-    if include is None and exclude is None and recursive is None:
-        raise typer.BadParameter("nothing to set: give --include, --exclude or --recursive",
-                                 param_hint="--include")
+    if include is None and exclude is None and location is None and credentials is None:
+        raise typer.BadParameter("nothing to set: give --include, --exclude, --location or "
+                                 "--credentials", param_hint="--include")
+    where = _json_object(location, "--location", None)
+    signing = _json_object(credentials, "--credentials", None)
     invoke(state, lambda: update_source(
         state.home, kb, source,
         include=None if include is None else [p for p in include if p],
         exclude=None if exclude is None else [p for p in exclude if p],
-        recursive=None if recursive is None else bool(recursive)), _render_source_updated)
+        location=where, credentials=signing), _render_source_updated)
 
 
 @source_app.command("remove")
@@ -679,7 +717,7 @@ def source_test(
     sample: int = typer.Option(10, "--sample", min=0, max=1000,
                                help="How many matching paths to list."),
 ) -> None:
-    """Show what a sync of this source would see. Reads no file contents; changes nothing."""
+    """Show which files a sync of this source would read. Changes nothing."""
     state = _state(ctx)
     invoke(state, lambda: test_source(state.home, kb, source, sample=sample),
            _render_source_test, failed=lambda report: not report.ok)
@@ -770,6 +808,8 @@ def _render_kb_status(result: KbStatus) -> str:
             ["sources", result.sources],
             ["index", _index_line(index)],
         ]
+        if index is not None and index.exists:
+            rows.append(["version", index.version or "older than 0.1.0"])
     rows += [["lock", lock], ["env", env]]
     text = "\n".join(f"{label:<11}{value}" for label, value in rows)
     description = result.description.strip()
@@ -801,7 +841,8 @@ def _render_kb_described(result: Any) -> str:
     lines += ["", "description"] + ([f"  {line}" for line in description.splitlines()]
                                     if description else ["  (none)"])
     for source in result.sources:
-        lines += ["", f"source {source.source}", f"  location    {source.uri}"]
+        lines += ["", f"source {source.source}",
+                  f"  location    {location_text(source.location)} ({source.dialect})"]
         types = ", ".join(f"{t} {n:,}" for t, n in source.file_types.items())
         dates = (f"; modified {source.modified_from} to {source.modified_to}"
                  if source.modified_from else "")
@@ -848,24 +889,28 @@ def _render_kb_removed(result: KbRemoved) -> str:
     return " ".join(parts)
 
 
-_OPERATION_TITLES = {"sync": "Synced", "reindex-stale": "Re-processed stale documents of",
-                     "reindex-rebuild": "Rebuilt the index of"}
+_OPERATION_TITLES = {"sync": "Synced", "reindex": "Reindexed"}
+_STOPPED_TITLES = {"sync": "Sync incomplete:", "reindex": "Reindex stopped:"}
 
 
 def _render_sync(r: SyncReport) -> str:
     c = r.counts
-    head = "Dry run:" if r.dry_run else _OPERATION_TITLES.get(r.operation, "Synced")
+    head = ("Dry run:" if r.dry_run else
+            _STOPPED_TITLES[r.operation] if r.error or r.interrupted else
+            _OPERATION_TITLES[r.operation])
     lines = [f"{head} kb {r.kb!r} in {r.took_ms / 1000:.1f} s"]
     if r.error:
-        lines.append(f"stopped: {r.error}")
+        lines.append(f"error: {r.error}")
     if r.interrupted:
-        lines.append("interrupted: run it again to resume")
+        lines.append("interrupted: run it again to resume" if r.operation == "sync" else
+                     "interrupted: the next reindex starts from the beginning")
     lines.append(f"documents  {c.added} added, {c.updated} updated, {c.unchanged} unchanged, "
                  f"{c.removed} removed, {c.skipped} skipped, {c.failed} failed"
-                 + (f", {c.deferred} left for the next sync" if c.deferred else ""))
+                 + (f", {c.moved} moved" if c.moved else ""))
     if r.dry_run:
-        lines.append(f"chunks     {r.chunks_written:,} (about {r.tokens_estimated:,} tokens "
-                     f"to embed)")
+        reused = f"{r.chunks_reused:,} reused, " if r.reuse_unchanged else ""
+        lines.append(f"chunks     {r.chunks_written:,} ({reused}about "
+                     f"{r.tokens_estimated:,} tokens to embed)")
     else:
         lines.append(f"chunks     {r.chunks_written:,} written: {r.chunks_embedded:,} embedded, "
                      f"{r.chunks_reused:,} reused")
@@ -880,14 +925,13 @@ def _render_sync(r: SyncReport) -> str:
     lines.append("time       " + ", ".join(f"{k} {v / 1000:.1f} s" for k, v in t.items())
                  + (f" (embed summed over up to {r.embedding_parallelism} requests in flight)"
                     if r.embedding_parallelism > 1 and not r.dry_run else ""))
-    if r.resumed_documents:
-        lines.append(f"resumed    {r.resumed_documents} documents done by the stopped rebuild "
-                     "were kept")
     if r.rate_limit_waits:
         lines.append(f"rate limit {r.rate_limit_waits} waits, "
                      f"{r.rate_limit_wait_ms / 1000:.0f} s in all"
                      + (" (summed over the requests in flight)"
                         if r.embedding_parallelism > 1 else ""))
+    if r.storage_retries:
+        lines.append(f"storage    {r.storage_retries} reads tried again")
     for s in r.sources:
         state = "" if s.complete else " (incomplete listing)"
         note = f": {s.note}" if s.note else ""
@@ -910,11 +954,11 @@ def _attributes_lines(r: SyncReport) -> list[str]:
     for a in r.attributes:
         folder = Path(a.folder).name + "/"
         if a.status == "none":
-            text = f"none (no {folder} beside the source folder)"
+            text = f"none (no {folder} in the source folder)"
         elif a.status == "removed":
             text = f"{'would be removed' if r.dry_run else 'removed'}: {folder} is gone"
         elif a.status == "kept":
-            text = "kept as applied before"
+            text = "kept as applied before" if r.operation == "sync" else "none applied"
         else:
             verb = "would be applied" if r.dry_run and a.status == "applied" else a.status
             text = (f"{a.rows:,} rows {verb}"
@@ -1009,18 +1053,21 @@ def _render_source_list(result: SourceList) -> str:
     rows = []
     for item in result.sources:
         root = item.root if item.root_exists else f"{item.root} (missing)"
-        rows.append([item.id, root, "yes" if item.recursive else "no",
-                     ", ".join(item.include), ", ".join(item.exclude), item.documents])
-    return (table(["ID", "ROOT", "RECURSIVE", "INCLUDE", "EXCLUDE", "DOCUMENTS"], rows)
-            + "\n\nAlways skipped: " + ", ".join(result.builtin_exclude))
+        rows.append([item.id, item.dialect, root, ", ".join(item.include),
+                     ", ".join(item.exclude), item.documents])
+    text = table(["ID", "DIALECT", "LOCATION", "INCLUDE", "EXCLUDE", "DOCUMENTS"], rows)
+    signing = [f"  {item.id}: " + ", ".join(f"{k}={v}" for k, v in item.credentials.items())
+               for item in result.sources if item.credentials]
+    if signing:
+        text += "\n\nCredentials\n" + "\n".join(signing)
+    return text + "\n\nAlways left out: " + ", ".join(result.builtin_exclude)
 
 
 def _render_source_added(result: SourceAdded) -> str:
     item = result.source
-    text = (f"Added source {item.id!r} to kb {result.kb!r}: {item.root}"
-            f"{' (recursive)' if item.recursive else ''}")
+    text = f"Added source {item.id!r} to kb {result.kb!r}: {item.root} ({item.dialect})"
     if not item.root_exists:
-        text += "\n(the path does not exist right now)"
+        text += "\n(the storage cannot be opened right now)"
     if result.warnings:
         text += "\n\nwarnings\n" + bullets(result.warnings)
     return text + (f"\n\nNext: smartrag run source test --kb {result.kb} --source {item.id}")
@@ -1031,30 +1078,31 @@ def _render_source_updated(result: SourceUpdated) -> str:
     if not result.changed:
         return f"Source {item.id!r} of kb {result.kb!r} already has these settings."
     lines = [f"Updated source {item.id!r} of kb {result.kb!r}: {', '.join(result.changed)}",
+             f"  location: {item.root}{'' if item.root_exists else ' (missing)'}",
              f"  include: {', '.join(item.include) or '(all)'}",
-             f"  exclude: {', '.join(item.exclude) or '(none)'}",
-             f"  recursive: {'yes' if item.recursive else 'no'}"]
+             f"  exclude: {', '.join(item.exclude) or '(none)'}"]
+    if result.warnings:
+        lines += ["", "warnings", bullets(result.warnings)]
     return "\n".join(lines) + "\n\nThe next `kb sync` applies the change."
 
 
 def _render_source_removed(result: SourceRemoved) -> str:
-    text = f"Removed source {result.source!r} ({result.uri}) from kb {result.kb!r}."
+    text = f"Removed source {result.source!r} ({result.root}) from kb {result.kb!r}."
     if result.documents_removed is not None:
         text += f" {result.documents_removed} documents were removed from the index."
     return f"{text}\n{result.note}" if result.note else text
 
 
 def _render_source_test(r: SourceTestReport) -> str:
-    shape = f"{r.root_kind}{', recursive' if r.recursive and r.root_kind == 'directory' else ''}"
-    lines = [f"source   {r.source} -> {r.root} ({shape})"]
+    lines = [f"source   {r.source} -> {r.root} ({r.dialect}, {r.root_kind})"]
     if r.root_kind in ("directory", "file"):
         lines.append(f"matched  {r.files_matched:,} files, {human_bytes(r.bytes_matched)} "
                      f"(supported {r.supported_files:,}, unsupported {r.unsupported_files:,})")
         if r.by_extension:
             kinds = sorted(r.by_extension.items(), key=lambda kv: (-kv[1], kv[0]))
             lines.append("by type  " + ", ".join(f"{ext} {count:,}" for ext, count in kinds))
-        lines.append(f"skipped  built-in {r.excluded_builtin:,}, excluded {r.excluded_by_pattern:,}"
-                     f", not included {r.not_included:,}, symlinks {r.symlinks_skipped:,}")
+        lines.append(f"skipped  excluded {r.excluded:,}, not included {r.not_included:,}, "
+                     f"symlinks {r.symlinks_skipped:,}")
     if r.errors:
         lines.append("errors")
         lines += [f"  {e.path}: {e.error}" for e in r.errors]

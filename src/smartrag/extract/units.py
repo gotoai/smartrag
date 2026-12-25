@@ -7,8 +7,8 @@ canonical text is the units joined by newlines.
 
 `extract(path)` dispatches on the file's extension, and reads a file whose extension names
 no extractor as plain text when its bytes are text. `EXTRACTOR_VERSION` goes into the
-pipeline version: bump it whenever an extractor's output changes, and `kb reindex
---refresh-stale-only` will re-extract what an older extractor produced.
+pipeline version hash, which an index is built with: bump it whenever an extractor's
+output changes.
 """
 
 from __future__ import annotations
@@ -43,6 +43,8 @@ class Unit:
     """Table id within the document: a table's rows share chunks only with each other."""
     row: int | None = None
     """Source row number of a table row."""
+    generated: bool = False
+    """A label the extractor made up, such as `Slide 3`: not text of the file."""
 
 
 @dataclass
@@ -54,7 +56,8 @@ class Extracted:
 
     @property
     def has_text(self) -> bool:
-        return any(u.kind != "heading" and u.text.strip() for u in self.units)
+        """Whether the file holds any text; headings alone are enough."""
+        return any(u.text.strip() and not u.generated for u in self.units)
 
 
 # --- headings in plain text and PDFs -----------------------------------------------

@@ -242,7 +242,7 @@
       <div class="field">
         <label for="attributes_dir">ソース属性フォルダ</label>
         <input id="attributes_dir" value="{{ attributes.path }}" placeholder="ソースフォルダを選ぶと表示されます" readonly>
-        <p class="hint">ソースフォルダと同じ場所の「&lt;フォルダ名&gt;.attributes」に固定です。中の attributes.jsonl（と schema.json）を同期のたびに読み込みます。</p>
+        <p class="hint">ソースフォルダの中の「.attributes」に固定です。中の attributes.jsonl（と schema.json）を同期のたびに読み込みます。</p>
         {{ attributes_status(attributes) }}
       </div>
       {{ type_checkboxes(file_types, add.types) }}
@@ -308,7 +308,7 @@
       {% for s in sources %}
         <tr>
           <td class="nowrap"><code>{{ s.id }}</code></td>
-          <td><code>{{ s.root }}</code>{% if not s.root_exists %}<div class="error">見つかりません</div>{% endif %}{% if not s.recursive %}<div class="detail">サブフォルダは含めない</div>{% endif %}</td>
+          <td><code>{{ s.root }}</code>{% if not s.root_exists %}<div class="error">見つかりません</div>{% endif %}</td>
           <td>{{ source_types[s.id] }}</td>
           <td>
             <div class="row-actions">

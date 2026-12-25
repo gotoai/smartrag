@@ -58,7 +58,8 @@ def amount(count: float) -> str:
 
 def render(done: int, total: int, elapsed: float, remaining: float | None, columns: int,
            waiting: float | None = None, tokens: int | None = None,
-           approximate: bool = False, per_hour: float | None = None) -> str:
+           approximate: bool = False, per_hour: float | None = None,
+           cause: str = "rate limited") -> str:
     fraction = done / total if total else 1.0
     head = (f"  {fraction * 100:5.1f}%  {done} / {total}  {clock(elapsed)} / "
             + ("--:--:--" if remaining is None else clock(remaining)))
@@ -67,13 +68,17 @@ def render(done: int, total: int, elapsed: float, remaining: float | None, colum
         extras.append(f"  {'~' if approximate else ''}{amount(tokens)} tokens")
         if per_hour is not None:
             extras.append(f"  {amount(per_hour)}/h")
-    wait = f"  rate limited, retrying in {waiting:.0f} s" if waiting is not None else ""
+    wait = f"  {cause}, retrying in {waiting:.0f} s" if waiting is not None else ""
     while extras and len(head) + sum(map(len, extras)) + len(wait) + _BAR_MIN + 2 > columns:
         extras.pop()
     tail = head + "".join(extras) + wait
     width = max(_BAR_MIN, min(_BAR_MAX, columns - len(tail) - 3))
     filled = int(width * fraction)
     return f"[{'#' * filled}{'-' * (width - filled)}]{tail}"
+
+
+def wait_cause(event: dict[str, object]) -> str:
+    return "storage not answering" if event.get("kind") == "storage" else "rate limited"
 
 
 @final
@@ -100,6 +105,7 @@ class ProgressBar:
         self._ticker: threading.Thread | None = None
         self._drawn = 0
         self._wait_until = 0.0
+        self._cause = ""
 
     def __call__(self, event: dict[str, object]) -> None:
         kind = event.get("event")
@@ -122,6 +128,7 @@ class ProgressBar:
             with self._lock:
                 until = time.monotonic() + float(event["seconds"])  # type: ignore[arg-type]
                 self._wait_until = max(self._wait_until, until)
+                self._cause = wait_cause(event)
                 self._draw()
 
     def _tick(self) -> None:
@@ -172,7 +179,8 @@ class ProgressBar:
         waiting = self._wait_until - now if self._wait_until > now else None
         remaining = self.remaining(now)
         line = render(self.done, self.total, now - self.started, remaining, columns,
-                      waiting, self.tokens, self.approximate, self.per_hour(now))
+                      waiting, self.tokens, self.approximate, self.per_hour(now),
+                      self._cause)
         # Pad over the previous line instead of an ANSI erase, which old Windows
         # consoles print literally.
         self.stream.write("\r" + line + " " * max(0, self._drawn - len(line)))
@@ -199,8 +207,7 @@ class ProgressBar:
 
 def progress_lines(event: dict[str, object]) -> None:
     """The callback for text mode without a terminal: a line per processed document."""
-    if event.get("event") == "document" and event.get("status") not in ("unchanged",
-                                                                       "deferred"):
+    if event.get("event") == "document" and event.get("status") != "unchanged":
         tokens = event.get("tokens")
         typer.echo(f"[{event['n']}/{event['total']}] {event['source']}/{event['path']}: "
                    f"{event['status']}"
@@ -211,5 +218,6 @@ def progress_lines(event: dict[str, object]) -> None:
     elif event.get("event") == "source":
         typer.echo(f"source {event['source']}: {event['files']} files", err=True)
     elif event.get("event") == "wait":
-        typer.echo(f"rate limited ({event['kind']}): retrying in {event['seconds']:.0f} s",
+        kind = "" if event["kind"] == "storage" else f" ({event['kind']})"
+        typer.echo(f"{wait_cause(event)}{kind}: retrying in {event['seconds']:.0f} s",
                    err=True)

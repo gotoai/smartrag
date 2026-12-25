@@ -65,8 +65,8 @@ class AgentCatalog:
         store = SqliteIndex.open(self.home.kb_dir(kb_id) / INDEX_FILE, readonly=True)
         try:
             rows = store.db.execute(
-                "SELECT source_id, file_type, COUNT(*) AS n, MIN(mtime_ns) AS first, "
-                "MAX(mtime_ns) AS last FROM documents WHERE status = 'ok' "
+                "SELECT source_id, file_type, COUNT(*) AS n, MIN(modified_ns) AS first, "
+                "MAX(modified_ns) AS last FROM documents WHERE status = 'ok' "
                 "GROUP BY source_id, file_type ORDER BY source_id, file_type").fetchall()
             as_of = store.meta("last_sync_at") or store.db.execute(
                 "SELECT MAX(indexed_at) FROM documents").fetchone()[0]
@@ -141,5 +141,6 @@ def _attribute_filters(store: SqliteIndex) -> list[FilterInfo]:
             for name, key in sorted(keys.items()) if not key.conflict]
 
 
-def _day(mtime_ns: int | None) -> str | None:
-    return None if mtime_ns is None else datetime.fromtimestamp(mtime_ns / 1e9).date().isoformat()
+def _day(modified_ns: int | None) -> str | None:
+    return (None if modified_ns is None
+            else datetime.fromtimestamp(modified_ns / 1e9).date().isoformat())

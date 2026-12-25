@@ -179,7 +179,7 @@ def test_search_errors(home, tmp_path):
 def _chunk_id(home, path_like: str, ordinal: int = 0) -> str:
     db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     return db.execute("SELECT c.chunk_id FROM chunks c JOIN documents d USING (doc_id) "
-                      "WHERE d.rel_path = ? AND c.ordinal = ?", (path_like, ordinal)).fetchone()[0]
+                      "WHERE d.path = ? AND c.ordinal = ?", (path_like, ordinal)).fetchone()[0]
 
 
 def test_read_scopes(home):

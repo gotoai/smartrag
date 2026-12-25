@@ -97,7 +97,7 @@ def test_new_then_update_then_rebuild(console, home, endpoint):
     assert console.post("/kbs/legal/index/build", headers=ORIGIN).status_code == 303
     _wait(console)
     kinds = [run.operation for run in list_runs(home, "legal").runs]
-    assert kinds == ["reindex-rebuild", "sync", "sync"]
+    assert kinds == ["reindex", "sync", "sync"]
     section = _index(console.get("/kbs/legal").text)
     rows = section.split("<tbody>")[1]
     assert rows.index("再作成") < rows.index("更新") < rows.index("新規")
@@ -172,7 +172,7 @@ def test_the_history_rows():
                    "tokens": "987,654", "state": "成功", "detail": ""}
     assert _run_row(RunRow(**base))["paused"] == ""
     assert _run_row(RunRow(**base))["kind"] == "更新"
-    assert _run_row(RunRow(**{**base, "operation": "reindex-rebuild"}))["kind"] == "再作成"
+    assert _run_row(RunRow(**{**base, "operation": "reindex"}))["kind"] == "再作成"
     assert _run_row(RunRow(**{**base, "state": "interrupted"}))["state"] == "キャンセル"
     failed = _run_row(RunRow(**{**base, "state": "failed", "error": "boom"}))
     assert (failed["state"], failed["detail"]) == ("失敗", "boom")
@@ -398,5 +398,5 @@ def test_rebuild_from_the_console_embeds_everything_again(console, home, endpoin
     console.post("/kbs/legal/index/build", headers=ORIGIN)
     _wait(console)
     rebuild = list_runs(home, "legal").runs[0]
-    assert rebuild.operation == "reindex-rebuild" and rebuild.state == "succeeded"
+    assert rebuild.operation == "reindex" and rebuild.state == "succeeded"
     assert rebuild.chunks_embedded == 6 and endpoint.requests > first

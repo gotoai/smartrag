@@ -65,6 +65,6 @@ def agent_home(tmp_path):
     for kb in ("legal", "nodesc"):
         sync_kb(home, kb, embedder=CharEmbedder())
     with sqlite3.connect(home.kb_dir("legal") / "index.db") as db:
-        db.execute("UPDATE documents SET title = ? WHERE rel_path = 'tax/相続.md'",
+        db.execute("UPDATE documents SET title = ? WHERE path = 'tax/相続.md'",
                    ("C:\\Users\\tanaka\\Documents\\相続.docx",))
     return home

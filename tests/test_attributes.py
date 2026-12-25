@@ -1,10 +1,9 @@
-"""Attributes: `<folder>.attributes/` beside a source folder, applied by sync."""
+"""Attributes: `.attributes/` in a source folder, applied by sync."""
 
 from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
 import unicodedata
 
 import pytest
@@ -15,7 +14,7 @@ from smartrag.errors import ConfigError
 from smartrag.index import SqliteIndex
 from smartrag.kb import add_source, remove_source
 from smartrag.kb.attributes import MAX_DESCRIPTION, MAX_VALUE_CHARS
-from smartrag.kb.reindex import reindex_rebuild
+from smartrag.kb.reindex import reindex
 from smartrag.kb.sources import builtin_excluded
 from smartrag.kb.sync import sync_kb
 from smartrag.search import SearchFilter, read_chunk, search_kb
@@ -41,8 +40,8 @@ SCHEMA = {
 
 
 def publish(root, rows, schema=None, *, raw=None):
-    """Write `<root>.attributes/`, as a publisher would."""
-    folder = root.parent / f"{root.name}.attributes"
+    """Write `<root>/.attributes/`, as a publisher would."""
+    folder = root / ".attributes"
     folder.mkdir(exist_ok=True)
     text = raw if raw is not None else "".join(
         (r if isinstance(r, str) else json.dumps(r, ensure_ascii=False)) + "\n" for r in rows)
@@ -155,8 +154,9 @@ def test_paths_match_after_nfc_normalisation(agent_home, docs):
 
 
 def test_the_folder_is_never_indexed_as_documents(agent_home, tmp_path):
-    assert builtin_excluded("docs.attributes/attributes.jsonl")
-    assert builtin_excluded("a/b.attributes/schema.json")
+    assert builtin_excluded(".attributes/attributes.jsonl")
+    assert builtin_excluded("a/b/.attributes/schema.json")
+    assert not builtin_excluded("a/file.attributes")
     parent = tmp_path
     add_source(agent_home, "legal", "all", str(parent))
     publish(parent / "docs", ROWS)
@@ -166,6 +166,32 @@ def test_the_folder_is_never_indexed_as_documents(agent_home, tmp_path):
     paths = {rel for (_s, rel) in store.documents("all")}
     store.close()
     assert paths and not any(".attributes" in p for p in paths)
+
+
+def test_only_the_folder_directly_in_the_source_folder_is_read(agent_home, docs):
+    rows = json.dumps(ROWS[0], ensure_ascii=False)
+    for folder in (docs.parent / "docs.attributes", docs / "tax" / ".attributes"):
+        folder.mkdir()
+        (folder / "attributes.jsonl").write_text(rows, encoding="utf-8")
+    assert _applied(_sync(agent_home)).status == "none"
+
+
+def test_a_one_file_source_has_no_attributes(agent_home, docs):
+    publish(docs, [{"path": "規程.txt", "court": "x"}])
+    publish(docs / "hr", [{"path": "規程.txt", "court": "x"}])
+    add_source(agent_home, "legal", "one", str(docs / "hr" / "規程.txt"))
+    assert _applied(_sync(agent_home), "one").status == "none"
+
+
+def test_a_folder_that_cannot_be_listed_keeps_the_attributes(agent_home, docs):
+    folder = publish(docs, ROWS, SCHEMA)
+    _sync(agent_home)
+    folder.chmod(0)
+    try:
+        a = _applied(_sync(agent_home))
+    finally:
+        folder.chmod(0o700)
+    assert a.status == "kept" and "attributes applied before are kept" in a.warnings[0]
 
 
 # --- errors: skip the bad part ------------------------------------------------------
@@ -296,27 +322,16 @@ def test_names_smart_rag_uses_are_escaped(agent_home, docs):
 # --- lifecycle ---------------------------------------------------------------------
 
 
-def test_rebuild_applies_the_folder_and_source_remove_deletes(agent_home, docs):
+def test_reindex_applies_the_folder_and_source_remove_deletes(agent_home, docs):
     publish(docs, ROWS, SCHEMA)
     _sync(agent_home)
-    report = reindex_rebuild(agent_home, "legal", embedder=CharEmbedder())
+    report = reindex(agent_home, "legal", embedder=CharEmbedder())
     assert not report.error and _applied(report).status == "applied"
     assert _hit(agent_home, "相続税の評価", "tax/相続.md").citation.link == LINK
     remove_source(agent_home, "legal", "docs")
     store = SqliteIndex.open(agent_home.kb_dir("legal") / "index.db", readonly=True)
     assert store.attribute_sets() == {}
     store.close()
-
-
-def test_an_index_with_manifest_tables_drops_them_on_the_next_write(agent_home):
-    path = agent_home.kb_dir("legal") / "index.db"
-    with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE manifests (source_id TEXT)")
-        db.execute("CREATE TABLE manifest_rows (source_id TEXT)")
-    _sync(agent_home)
-    with sqlite3.connect(path) as db:
-        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
-    assert not {"manifests", "manifest_rows"} & names
 
 
 def test_a_config_with_the_old_allow_list_is_refused_clearly(agent_home):
@@ -394,7 +409,7 @@ def test_kb_describe_shows_each_source_and_its_attributes(agent_home, docs):
     source = next(s for s in described.sources if s.source == "docs")
     assert source.documents == 3 and source.file_types == {"md": 2, "txt": 1}
     assert source.attributes is not None and source.attributes.rows == 2
-    assert source.attributes.folder == str(docs.parent / "docs.attributes")
+    assert source.attributes.folder == str(docs / ".attributes")
     keys = {k.name: k for k in source.attributes.keys}
     assert list(keys) == ["title", "link", "court", "judge_date", "kind"]
     assert (keys["court"].description, keys["court"].values) == (
@@ -413,7 +428,7 @@ def test_kb_describe_shows_each_source_and_its_attributes(agent_home, docs):
     data = runner.invoke(app, [*base, "--format", "json", "kb", "describe", "--kb", "legal"])
     assert json.loads(data.stdout)["status"]["kb"] == "legal"
 
-    shutil.rmtree(docs.parent / "docs.attributes")
+    shutil.rmtree(docs / ".attributes")
     _sync(agent_home)
     bare = runner.invoke(app, [*base, "kb", "describe", "--kb", "legal"])
     assert "attributes  none (no attributes folder at the last sync)" in bare.stdout

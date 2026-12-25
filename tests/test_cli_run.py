@@ -111,15 +111,82 @@ def test_source_commands(run, tmp_path):
     (docs / "a.txt").write_text("x", encoding="utf-8")
     run("kb", "new", "--kb", "legal")
     added = run("source", "add", "--kb", "legal", "--source", "kitei", str(docs),
-                "--include", "**/*.txt", "--exclude", "**/draft/**")
+                "--include", "*.txt", "--exclude", "draft/")
     assert added.exit_code == 0, added.output
-    assert _json(added)["source"]["include"] == ["**/*.txt"]
+    source = _json(added)["source"]
+    assert source["include"] == ["*.txt"] and source["exclude"] == ["draft/"]
+    assert (source["dialect"], source["location"]) == ("local_folder",
+                                                       {"path": str(docs.resolve())})
     ids = [s["id"] for s in _json(run("source", "list", "--kb", "legal"))["sources"]]
     assert ids == ["kitei"]
     report = run("source", "test", "--kb", "legal", "--source", "kitei")
     assert report.exit_code == 0 and _json(report)["files_matched"] == 1
     removed = run("source", "remove", "--kb", "legal", "--source", "kitei", "--yes")
-    assert removed.exit_code == 0
+    assert removed.exit_code == 0 and _json(removed)["root"] == str(docs.resolve())
+
+
+def test_source_add_in_the_general_form(run, tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    run("kb", "new", "--kb", "legal")
+    added = run("source", "add", "--kb", "legal", "--source", "kitei",
+                "--dialect", "local_folder", "--location", json.dumps({"path": str(docs)}))
+    assert added.exit_code == 0, added.output
+    assert _json(added)["source"]["location"] == {"path": str(docs.resolve())}
+    text = run("source", "list", "--kb", "legal", fmt="text").stdout
+    assert "DIALECT" in text and "LOCATION" in text and "local_folder" in text
+    assert "RECURSIVE" not in text and "Always left out: " in text
+
+
+@pytest.mark.parametrize(("arguments", "message"), [
+    (["--dialect", "sharepoint", "--location", '{"site": "example.test"}'],
+     "unknown dialect 'sharepoint'; available: local_folder"),
+    (["--dialect", "local_folder", "--location", "/srv/docs"],
+     "one JSON object with text values"),
+    (["--dialect", "local_folder", "--location", "/srv/docs"], "local_folder takes path"),
+    (["--dialect", "local_folder", "--location", '["/srv/docs"]'], "one JSON object"),
+    (["--dialect", "local_folder", "--location", '{"path": 7}'], "text values"),
+    (["--dialect", "local_folder", "--location", '{"folder": "/srv"}'],
+     "no key 'folder': it takes path"),
+    (["--dialect", "local_folder", "--location", '{"path": "/srv"}',
+      "--credentials", '{"token": "${T}"}'], "no key 'token': it takes none"),
+    (["--dialect", "local_folder"], "give a path, or a dialect with its location"),
+    ([], "give a path, or a dialect with its location"),
+    (["/srv/docs", "--location", '{"path": "/srv"}'], "not both"),
+    (["/srv/docs", "--recursive", "false"], "No such option"),
+])
+def test_a_wrong_source_add_is_a_usage_error(run, arguments, message):
+    run("kb", "new", "--kb", "legal")
+    result = run("source", "add", "--kb", "legal", "--source", "x", *arguments)
+    assert result.exit_code == 2, result.output
+    assert message in " ".join(result.output.replace("│", " ").split())
+    assert _json(run("source", "list", "--kb", "legal"))["sources"] == []
+
+
+def test_source_set(run, tmp_path):
+    docs = tmp_path / "docs"
+    (docs / "sub").mkdir(parents=True)
+    run("kb", "new", "--kb", "legal")
+    run("source", "add", "--kb", "legal", "--source", "kitei", str(docs))
+    changed = run("source", "set", "--kb", "legal", "--source", "kitei", "--exclude", "tmp*",
+                  "--exclude", "drafts/", "--location", json.dumps({"path": str(docs / "sub")}))
+    assert changed.exit_code == 0, changed.output
+    result = _json(changed)
+    assert result["changed"] == ["exclude", "location"]
+    assert result["source"]["exclude"] == ["tmp*", "drafts/"]
+    assert result["source"]["location"] == {"path": str((docs / "sub").resolve())}
+    cleared = _json(run("source", "set", "--kb", "legal", "--source", "kitei", "--exclude="))
+    assert cleared["source"]["exclude"] == [] and cleared["changed"] == ["exclude"]
+    assert run("source", "set", "--kb", "legal", "--source", "kitei").exit_code == 2
+    assert run("source", "set", "--kb", "legal", "--source", "kitei",
+               "--recursive", "false").exit_code == 2
+    assert run("source", "set", "--kb", "legal", "--source", "kitei",
+               "--location", "not json").exit_code == 2
+    refused = run("source", "set", "--kb", "legal", "--source", "kitei",
+                  "--location", '{"uri": "file:///srv"}')
+    assert refused.exit_code == 1 and _json(refused)["error"]["code"] == "invalid_request"
+    bad = run("source", "set", "--kb", "legal", "--source", "kitei", "--include", "#x")
+    assert bad.exit_code == 1 and "invalid pattern" in _json(bad)["error"]["message"]
 
 
 def test_source_test_exit_code_reflects_an_unreadable_root(run, tmp_path):

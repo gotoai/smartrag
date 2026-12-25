@@ -3,15 +3,21 @@
 A knowledge source any agent can use. **Search returns evidence** (snippets, stable ids,
 citations); the agent, or a person at the search box, writes the answer.
 
-Status: **skeleton** (0.0.x). Knowledge bases and their sources are managed with
-`smartrag run kb|source`, and `kb sync` builds the SQLite index (PDF, Office, HTML, Markdown
-and other markup, RTF, e-mail, JSON/YAML/XML, CSV/TSV/Excel, and any other text file; BM25 over character bigrams; vectors from a catalog of embedding
-providers). `kb search` and `kb read` query the index, and `smartrag mcp` serves them to
-agents. `smartrag serve` runs a web console for kb owners (so far: listing and creating
-kbs). The
-query-plane Web API exists as a contract (tested on an in-memory engine) but is not served
-yet. Still to come: the rest of the console, the kb-aware Web API, `doc list|show|remove`,
-and PostgreSQL.
+Status: **pre-alpha** (0.1.x). Working today:
+
+- **Knowledge bases (kbs)** over local folders and files, managed with
+  `smartrag run kb|source`. `kb sync` builds an SQLite index: keyword search (BM25 over
+  character bigrams) and vectors from a catalog of embedding providers. It reads PDF,
+  Office, HTML, Markdown and other markup, RTF, e-mail, JSON/YAML/XML, CSV/TSV/Excel and any
+  other text file.
+- **Search and reading** with `kb search` and `kb read`, and for agents with `smartrag mcp`.
+- **A web console** for kb owners, `smartrag serve`: create kbs, add sources, build and
+  update indexes.
+
+Still to come: the Web API (its contract exists and is tested on an in-memory engine, but it
+is not served), searching a remote kb (`kb new --remote` creates one, `kb search` and
+`kb read` refuse it, and agents do not see it), schedules in the console, `doc list|show`,
+`kb export|import|eval|doctor`, and PostgreSQL.
 
 ## Run
 
@@ -31,7 +37,7 @@ A first kb, from creation to search:
 
 ```sh
 smartrag run kb new --kb legal --title 法務ナレッジベース --description "契約書と社内規程"
-smartrag run source add --kb legal --source kitei ~/Documents/規程 --include '**/*.pdf'
+smartrag run source add --kb legal --source kitei ~/Documents/規程 --include '*.pdf'
 smartrag run source test --kb legal --source kitei      # which files a sync would read
 smartrag run kb sync --kb legal
 smartrag run kb search --kb legal "有給休暇の繰り越し"
@@ -47,10 +53,10 @@ smartrag run kb search --kb legal "有給休暇の繰り越し"
 | `[ … ]` | Optional |
 | `a\|b` | Exactly one of the choices, typed as shown |
 | `--opt X…` | Repeatable: give the whole option again for each value, `--opt a --opt b` |
-| `--name=true\|false` | An on/off setting. It always takes a value: `--recursive=false` (or `--recursive false`); a bare `--recursive` is an error |
-| `--dry-run`, `--yes`, `--force` | A switch: give it to turn it on, with no value |
+| `--name=true\|false` | An on/off setting. It always takes a value: `--allow-missing=true` (or `--allow-missing true`); a bare `--allow-missing` is an error |
+| `--dry-run`, `--yes` | A switch: give it to turn it on, with no value |
 
-Quote any value that contains spaces or `*` (`'**/*.pdf'`), so the shell passes it unchanged.
+Quote any value that contains spaces, `*`, `!` or `$` in single quotes (`'*.pdf'`), so the shell passes it unchanged.
 
 ### General form
 
@@ -84,7 +90,7 @@ smartrag version
   only one kb.
 - **Ids** (kb, source): 1–64 characters of lowercase letters, digits, `-` and `_`, starting
   with a letter or a digit.
-- **Confirmation:** `kb remove`, `source remove` and `kb reindex --rebuild` ask before
+- **Confirmation:** `kb remove`, `source remove` and `kb reindex` ask before
   deleting or rebuilding. With `--format json`, or when stdin is not a terminal, nobody can
   answer, so the command fails unless you pass `--yes`.
 
@@ -93,16 +99,44 @@ smartrag version
 | Code | Meaning |
 |---|---|
 | 0 | Done (a search with no results is also 0) |
-| 1 | Failed; the message says why. `source test` also exits 1 when the source's location is missing or cannot be read |
+| 1 | Failed; the message says why. `kb sync` also exits 1 when a source was unavailable; the other sources are synced. `source test` also exits 1 when the source's location is missing or cannot be read |
 | 2 | The command line is wrong: an unknown option, a missing required option, a bad value |
 | 3 | `kb sync`, `kb reindex` only: done, but some files were skipped or failed |
-| 130 | `kb sync`, `kb reindex` only: interrupted (Ctrl-C). Running the same command again continues where it stopped |
+| 130 | `kb sync`, `kb reindex` only: interrupted (Ctrl-C). `kb sync` continues where it stopped when run again; `kb reindex` starts from the beginning |
+
+### Home layout
+
+```
+<home>/
+├── 0/                      project 0, the default
+│   └── legal/              one kb; the folder name is its id
+│       ├── config.yaml     its title, description, embedding model, chunk sizes and sources
+│       ├── index.db        documents, extracted text, chunks, vectors, keyword index
+│       ├── history.db      one row per sync or reindex
+│       ├── runs/           the full report of each run
+│       └── cache/          vectors ready for search; made again when missing
+└── 7/                      another project
+```
+
+A kb's files stay in its folder, and the files of its sources stay where they are. `index.db`
+holds the full text of the documents, so protect the home as you protect them.
+
+### Versions
+
+An index works with the version of Smart RAG that built it, compared by its first two
+numbers: an index built by 0.1.0 works with every 0.1.x, and with no 0.2.x. With another
+version, `kb sync`, `kb search`, `kb read`, `kb describe` and the agent tools do not use it:
+the commands fail with `version_mismatch`, and agents do not see the kb. Smart RAG never
+converts an index. `kb reindex` builds a new one from the sources, embedding every chunk again.
+
+`kb list`, `kb status`, `kb set`, `kb remove` and the `source` commands keep working on such a
+kb. `kb list` and `kb status` show the mismatch.
 
 ### Commands at a glance
 
 | Command | What it does |
 |---|---|
-| [`kb list`](#kb-list) | List the kbs in the home |
+| [`kb list`](#kb-list) | List the kbs of the project |
 | [`kb new`](#kb-new) | Create a kb |
 | [`kb set`](#kb-set) | Change a kb's title or description, or its provider and model before the first sync |
 | [`kb verify`](#kb-verify) | Test the kb's embedding provider with one request |
@@ -110,12 +144,12 @@ smartrag version
 | [`kb describe`](#kb-describe) | Show what a kb holds: its sources, documents and attributes |
 | [`kb remove`](#kb-remove) | Delete a kb |
 | [`kb sync`](#kb-sync) | Index the sources' new and changed files, remove deleted ones |
-| [`kb reindex`](#kb-reindex) | Re-process old documents, or rebuild the whole index |
+| [`kb reindex`](#kb-reindex) | Build the whole index again |
 | [`kb search`](#kb-search) | Search a kb |
 | [`kb read`](#kb-read) | Read a search result with its context |
 | [`source list`](#source-list) | List a kb's sources |
 | [`source add`](#source-add) | Register a folder or file for `kb sync` to follow |
-| [`source set`](#source-set) | Change a source's include and exclude patterns or recursion |
+| [`source set`](#source-set) | Change a source's patterns, location or credentials |
 | [`source remove`](#source-remove) | Unregister a source and remove its documents |
 | [`source test`](#source-test) | Show which files a sync of a source would read |
 | [`provider list`](#provider-list) | List the embedding providers and models |
@@ -130,7 +164,8 @@ smartrag run kb list
 
 Lists the kbs of the project as a table: id, title, kind (`local` or `remote`), number of
 sources, and state. The state is `ok`; `locked` (a sync or another writing command is running
-on the kb); or `config_error`, followed by what is wrong in its `config.yaml`.
+on the kb); `config_error`, followed by what is wrong in its `config.yaml`; or
+`version_mismatch`, when its index needs a [reindex](#versions).
 
 ```sh
 smartrag run kb list
@@ -169,6 +204,8 @@ a **local** kb: the index is built and kept on this machine.
 | `--token-env VAR` | – | Remote kb, required: the name of the environment variable that holds your token for that server (the name, not the token) |
 | `--remote-kb REMOTE_ID` | the `--kb` id | Remote kb: the kb's id on that server |
 
+A remote kb can be created, but not searched or read yet.
+
 ```sh
 smartrag run kb new --kb legal --title 法務ナレッジベース --description "契約書と社内規程"
 smartrag run kb new --kb edinet --provider gotoai --model harrier-oss-v1-0.6b@32k
@@ -195,7 +232,8 @@ Changes `config.yaml`, keeping the file's comments and formatting. Give at least
   until the kb's first sync, since an index holds the vectors of one model, cut by one set
   of sizes. A provider or model left out
   stays as it is. When the provider stays, its other settings stay too; when it changes,
-  only `parallelism` is kept.
+  only `parallelism` is kept. To change them later, edit `config.yaml` and run
+  [`kb reindex`](#kb-reindex).
 
 ```sh
 smartrag run kb set --kb legal --description "契約書と社内規程。判例は含まない。"
@@ -222,7 +260,8 @@ smartrag run kb verify --kb edinet
 smartrag run kb status --kb ID
 ```
 
-Shows the kb's settings, sources, index size and last sync, whether a command holds its
+Shows the kb's settings, sources, index size and last sync, the version of Smart RAG that
+built the index, whether a command holds its
 lock, which environment variables it needs and whether they are set, and warnings. Makes no
 network calls.
 
@@ -230,7 +269,7 @@ network calls.
 vectors these are (the original model's name, which an identical mirror shares), their
 length, and how a text is marked as a query or a document. Vectors can be compared only
 within one vecspace, so a kb can move to another model in the same vecspace and keep its
-vectors; any other move needs `kb reindex --rebuild`.
+vectors; any other move needs `kb reindex`.
 
 ```sh
 smartrag run kb status --kb legal
@@ -252,9 +291,9 @@ network calls.
 
 ```
 source data
-  location    file:///data/EDINET_DATA/rag/data
+  location    /data/EDINET_DATA/rag/data (local_folder)
   documents   36,063: md 36,017, pdf 46; modified 2022-10-13 to 2026-11-18
-  attributes  36,063 rows from /data/EDINET_DATA/rag/data.attributes, applied 2026-11-24T07:27:56+00:00
+  attributes  36,063 rows from /data/EDINET_DATA/rag/data/.attributes, applied 2026-11-24T07:27:56+00:00
     sec_code         string     4-character 証券コード, e.g. 9064 or 627A
     fiscal_year_end  date       Last day of the fiscal year
     doc_type         string     有価証券報告書 | 半期報告書 | 四半期報告書
@@ -282,23 +321,58 @@ smartrag run kb remove --kb old-test --yes
 #### `kb sync`
 
 ```
-smartrag run kb sync --kb ID [--source SID] [--dry-run] [--force]
+smartrag run kb sync --kb ID [--source SID] [--dry-run]
                      [--embedding-parallelism N] [--adapt-to-rate-limit=true|false]
                      [--refresh SECONDS] [--exit-with-parent=true|false]
 ```
 
-Brings the index in line with the sources: indexes files that are new or changed since the
-last sync, and removes the documents whose files are gone or no longer match the source's
-`include`/`exclude` patterns, and those of sources no longer registered. Unchanged files
-are not read again. An interrupted sync (exit 130) continues where it stopped when run again.
-Before any file, it reads each source's attributes folder and applies it if it changed (see
-[Attributes](#attributes)).
+Brings the index in line with the sources. It asks each source what changed since the last
+sync and processes only that:
+
+| A file is | What the sync does |
+|---|---|
+| New | Reads, extracts, chunks and embeds it |
+| Changed: its size or modification time differs | Reads it. If its bytes are the same as before, nothing more is done. Otherwise the whole document is extracted and embedded again |
+| Unchanged | Nothing: the file is not opened |
+| Gone, or no longer matching the source's `include`/`exclude` patterns | Removes its document |
+
+Documents of sources no longer registered are removed too. A file that could not be indexed
+(skipped or failed) is not tried again until it changes. An interrupted sync (exit 130)
+continues where it stopped when run again. Before any file, it reads each source's
+attributes folder and applies it if it changed (see [Attributes](#attributes)).
+
+**A source that cannot be read.** When a source's folder does not exist, for example a
+share that is not mounted, the sync reports it, removes nothing of that source, goes on
+with the other sources, and ends with exit code 1. When only one of its subfolders cannot
+be read, nothing of that source is removed either, but the exit code does not change. A folder that exists and is empty is
+taken as it is: every document of that source is removed. A share that leaves an empty
+mount folder behind while it is not mounted looks exactly like that, so mount it before a
+sync.
+
+If the storage stops answering during a sync, the read is tried again: by default 3 times,
+15 seconds apart. If that does not help, the sync leaves the rest of that source for the
+next sync, goes on with the other sources, and ends with exit code 1. No file is recorded
+as failed because of it. A file that is gone or that may not be read is not waited for.
+
+**Large files.** A file over 128 MB is skipped, and the report says so. The limit is on the
+original file, not on its text. When you raise the limit, the next sync takes the files it
+now allows. A file already in the index stays there until it changes.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SMARTRAG_MAX_DOCUMENT_SIZE_MB` | `128` | The largest file a sync takes, in MB |
+| `SMARTRAG_STORAGE_RETRIES` | `3` | How often a read is tried again when the storage does not answer. `0`: never |
+| `SMARTRAG_STORAGE_RETRY_WAIT_SECONDS` | `15` | The wait before each of these tries |
+
+**Chunk settings.** An index is built with one set of chunk sizes, and `kb set` changes
+them only before the first sync. If they are changed in `config.yaml` afterwards, `kb sync`
+stops and names `kb reindex`. Search keeps using the old index until the reindex
+has swapped the new one in.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--source SID` | all sources | Sync only this source. Documents of other sources are left as they are |
-| `--dry-run` | off | List, extract and chunk the files, and report documents, chunks and estimated tokens. Calls no embedding endpoint and writes nothing |
-| `--force` | off | Re-extract every file, changed or not. Chunks whose text did not change keep their vectors, so only changed text is embedded |
+| `--dry-run` | off | List the sources, extract and chunk the new and changed files, and report documents, chunks and estimated tokens. Calls no embedding endpoint and writes nothing |
 | `--embedding-parallelism N` | `$SMARTRAG_EMBEDDING_PARALLELISM`, else the kb's `embedding.parallelism` (1 unless set) | Embedding requests in flight at once (1 to 4), each in its own worker process. Raise it for a remote endpoint, so the GPU does not wait for the network. 4 is a hard limit, wherever the value comes from. The variable sets it for every kb on the host, also for the web console's tasks; it can come from an `--env` file |
 | `--adapt-to-rate-limit=true\|false` | `true` | `true`: wait out rate limits (429, or 503 while a model starts), as described under [Embedding providers](#embedding-providers). `false`: stop at the first one |
 | `--refresh SECONDS` | `1` | How often the progress bar is redrawn (at least 0.1) |
@@ -310,7 +384,8 @@ Output: on a terminal, a progress bar on stderr, then a summary:
 [######----------------------------------]   15.5%  5600 / 36063  01:12:09 / 06:33:10  52.4M tokens  43.6M/h
 ```
 
-That is files done / all files, time elapsed / estimated time left, the tokens sent for
+That is files done / files to process (the new and changed ones), time elapsed / estimated
+time left, the tokens sent for
 embedding so far and their rate per hour over the last stretch. The bar counts files, so a
 large file holds it still while its chunks are embedded. The tokens are the provider's own
 count; a provider that gives none is counted by Smart RAG's estimate, and the figure starts
@@ -333,30 +408,40 @@ history picks up the reports already in `runs/`.
 smartrag run kb sync --kb legal
 smartrag run kb sync --kb legal --dry-run                     # how much would be embedded
 smartrag run kb sync --kb edinet --embedding-parallelism 4    # remote endpoint
-smartrag run kb sync --kb legal --source kitei --force        # after changing extraction
+smartrag run kb sync --kb legal --source kitei                # one source only
 ```
 
 #### `kb reindex`
 
 ```
-smartrag run kb reindex --kb ID --refresh-stale-only [--dry-run] [COMMON]
-smartrag run kb reindex --kb ID --rebuild [--from-scratch] [--yes] [--dry-run] [COMMON]
+smartrag run kb reindex --kb ID [--reuse-unchanged=true|false] [--yes] [--dry-run] [COMMON]
 ```
 
-`COMMON` is `--embedding-parallelism N`, `--adapt-to-rate-limit=true|false` and
-`--exit-with-parent=true|false`, as for `kb sync`. Give exactly one of the two modes.
+Reads every file of the kb's sources again and builds a complete new index beside the live
+one, then swaps it in. Search keeps using the old index meanwhile. Asks first; `--yes`
+skips the question. This is how a kb moves to:
 
-| Option | Meaning |
-|---|---|
-| `--refresh-stale-only` | Re-process only the documents built by an older Smart RAG pipeline (a new extractor, chunker or chunk setting). New, changed and deleted files are left for the next `kb sync` |
-| `--rebuild` | Build a complete new index beside the live one from all files, then swap it in. Search keeps using the old index meanwhile. Vectors are reused where the vector space is unchanged. This is how a kb moves to a model in another vector space. A stopped rebuild is continued by the next `--rebuild`. Asks first; `--yes` skips the question |
-| `--from-scratch` | With `--rebuild`: unconditionally whole. A stopped rebuild is discarded instead of continued, and the old index lends no vectors, so every chunk is embedded again, at the full embedding cost. The web console's 再作成 does this |
-| `--dry-run` | Report the work; change nothing |
+- a model in another vector space, or other chunk sizes: change them in `config.yaml` first;
+- the running version of Smart RAG, when [another one](#versions) built its index.
+
+`COMMON` is `--embedding-parallelism N`, `--adapt-to-rate-limit=true|false` and
+`--exit-with-parent=true|false`, as for `kb sync`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--reuse-unchanged=true\|false` | `false` | `false`: every chunk is embedded again, at the full embedding cost. `true`: a chunk whose text is the same as in the old index keeps its vector, and only the others are embedded. Refused when the old index is in another vector space or of another version, since none of its vectors could be used |
+| `--dry-run` | off | Report the work, with `--reuse-unchanged=true` also how many vectors would be reused; change nothing |
+
+- **If it fails or is interrupted,** the old index stays in use and the new one is discarded:
+  the next `kb reindex` starts from the beginning.
+- **Every source must be readable.** If a source is unavailable, or a folder in it cannot be
+  read, the reindex stops before it embeds anything, because the new index would lack those
+  documents. Make it readable, exclude the folder, or remove the source.
 
 ```sh
-smartrag run kb reindex --kb legal --refresh-stale-only
-smartrag run kb reindex --kb legal --rebuild --yes
-smartrag run kb reindex --kb legal --rebuild --from-scratch --yes
+smartrag run kb reindex --kb legal --dry-run
+smartrag run kb reindex --kb legal --yes
+smartrag run kb reindex --kb legal --reuse-unchanged=true --yes
 ```
 
 #### `kb search`
@@ -470,9 +555,32 @@ smartrag run kb read --kb edinet --chunk d_ae50b334255c36406537:7a7b5aa3299b3646
 
 ### source commands
 
-A **source** is a folder (or one file) that `kb sync` follows. Smart RAG reads the files
-where they are and copies nothing. A source has no settings command: to change its
-`include`, `exclude` or `recursive` after adding it, edit the kb's `config.yaml`.
+A **source** is a folder (or one file) that `kb sync` follows, with its subfolders. Smart
+RAG reads the files where they are and copies nothing.
+
+A source names its storage by three settings, which are the keys of its entry in the kb's
+`config.yaml`:
+
+| Setting | Meaning |
+|---|---|
+| `dialect` | The kind of storage. This package has one, `local_folder`: a folder or file of the local file system, which includes a mounted share |
+| `location` | Where the source is in that storage, in the dialect's own keys. `local_folder` has one key, `path` |
+| `credentials` | What the dialect needs to sign in. `local_folder` takes none: the file permissions of the process decide what can be read |
+
+```yaml
+sources:
+  - id: kitei
+    dialect: local_folder
+    location:
+      path: /home/me/Documents/規程
+    include:
+      - '*.pdf'
+    exclude:
+      - drafts/
+```
+
+A config file with `version: 1` was written by Smart RAG 0.0.x and is refused: make the kb
+again.
 
 #### `source list`
 
@@ -480,63 +588,100 @@ where they are and copies nothing. A source has no settings command: to change i
 smartrag run source list --kb ID
 ```
 
-Lists the kb's sources as a table: id, location (marked `missing` if it does not exist
-now), whether subfolders are included, and the include and exclude patterns. The last line lists the patterns that are always skipped.
+Lists the kb's sources as a table: id, dialect, location (marked `missing` if it cannot be
+opened now), the include and exclude patterns, and its documents in the index (`-` before
+the first sync). Credentials are shown as stored, that is as `${VAR}` references. The last
+line lists the patterns that are always left out.
 
 #### `source add`
 
 ```
-smartrag run source add --kb ID --source SID LOCATION [--include GLOB]… [--exclude GLOB]…
-                        [--recursive=true|false] [--allow-missing=true|false]
+smartrag run source add --kb ID --source SID PATH
+                        [--include PATTERN]… [--exclude PATTERN]… [--allow-missing=true|false]
+smartrag run source add --kb ID --source SID --dialect DIALECT --location JSON [--credentials JSON]
+                        [--include PATTERN]… [--exclude PATTERN]… [--allow-missing=true|false]
 ```
 
-Registers `LOCATION` as a new source. The next `kb sync` indexes it.
+Registers a new source. The next `kb sync` indexes it. The first form is the short form
+for a local folder or file; the second names the dialect and gives its location as one
+JSON object.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `LOCATION` | required | A folder or a file: a path (`~/Documents/規程`) or a `file://` URI. It cannot be inside the kb's own folder, or already another source |
+| `PATH` | | A local folder or a file: a path (`~/Documents/規程`) or a `file://` URI. The same as `--dialect local_folder --location '{"path": "PATH"}'`. It is stored as a plain absolute path |
 | `--source SID` | required | The new source's id |
-| `--include GLOB…` | all files | Only files matching at least one of these patterns |
-| `--exclude GLOB…` | none | Skip files matching any of these patterns, even if included |
-| `--recursive=true\|false` | `true` | `true`: files in subfolders too; `false`: only the folder's own files |
-| `--allow-missing=true\|false` | `false` | `true`: accept a location that does not exist now, e.g. a share that is not mounted |
+| `--dialect DIALECT` | | The kind of storage: `local_folder` |
+| `--location JSON` | | One JSON object with the dialect's location keys: `'{"path": "/srv/share/manuals"}'` |
+| `--credentials JSON` | none | One JSON object with the dialect's credential keys. A secret is a `${VAR}` reference, never the value; `local_folder` takes none |
+| `--include PATTERN…` | all files | Only files that at least one of these patterns matches |
+| `--exclude PATTERN…` | none | Leave out what any of these patterns matches, even if included |
+| `--allow-missing=true\|false` | `false` | `true`: do not open the storage to check it, e.g. for a share that is not mounted now |
 
-**Patterns** are matched against each file's path relative to `LOCATION`, with `/`
-separators, ignoring case. They must not start with `/`.
+- Give either `PATH`, or `--dialect` with `--location`. An unknown dialect, a key the
+  dialect does not know, or a value that is not a JSON object exits 2.
+- A local location cannot be inside the kb's own folder, and a location cannot already be
+  another source of the kb.
+- Write JSON in single quotes, so that the shell leaves `${VAR}` as it is.
+- Subfolders are always included. For only the files directly in the folder, add
+  `--exclude '*/'`.
 
-| Pattern part | Matches |
+**Patterns** are written as in a `.gitignore` file and matched against each file's path
+relative to the source's location, with `/` separators. Upper and lower case are not told
+apart.
+
+| Pattern | Matches |
 |---|---|
-| `*` | Any characters within one folder or file name |
-| `?` | One character, not `/` |
-| `**/` | Zero or more folders: `**/*.pdf` is every PDF at any depth, including the top folder |
-| `**` at the end | Everything below: `drafts/**` is everything in `drafts/`, which is then not even walked |
+| `*.pdf`, `tmp*`, `.git` | No `/` in it: a file or folder of that name at any depth |
+| `drafts/old`, `/build` | A `/` inside or at the start: relative to the source's location only |
+| `drafts/` | A `/` at the end: folders only |
+| `*`, `?` | Any characters, or one character, within one folder or file name |
 | `[abc]`, `[!abc]` | One of these characters, or none of them |
+| `**/`, `/**` | Any number of folders: `docs/**/*.pdf` is every PDF at any depth under `docs` |
+| `!final.pdf` | Takes back a match of an earlier pattern in the same list |
 
-Some files are always skipped, whatever the patterns: secrets (`.env`, keys, `.ssh`), tool
-folders (`.git`, `node_modules`, `.venv`), lock files and attributes folders (`*.attributes`).
-`source list` prints the full list.
+- A pattern that matches a folder covers everything in it.
+- A later pattern wins over an earlier one. A pattern that starts with a literal `!` or
+  `#` is written `\!` or `\#`.
+- `--include`: a file is read when the list is empty or matches it. Folders are walked
+  either way, since a file deeper down may match.
+- `--exclude`: a matched file is left out, and a matched folder is not walked at all. So
+  a `!` pattern cannot bring back a file under an excluded folder: write `drafts/*` and
+  `!drafts/final.pdf`, not `drafts/` and `!drafts/final.pdf`.
+
+| Wanted | Options |
+|---|---|
+| Only PDF and Word files, at any depth | `--include '*.pdf' --include '*.docx'` |
+| Only what is under the top-level folder `2026` | `--include '/2026/'` |
+| Everything but folders named `drafts` and temporary files | `--exclude 'drafts/' --exclude 'tmp*'` |
+
+Some files are always left out, and no pattern brings them back: secrets (`.env`, keys,
+`.ssh`), tool folders (`.git`, `node_modules`, `.venv`), lock files and attributes folders
+(`.attributes`). `source list` prints the full list.
 
 ```sh
-smartrag run source add --kb legal --source kitei ~/Documents/規程 --include '**/*.pdf' --include '**/*.docx'
-smartrag run source add --kb edinet --source data /data/EDINET_DATA/rag/data --exclude 'drafts/**'
+smartrag run source add --kb legal --source kitei ~/Documents/規程 --include '*.pdf' --include '*.docx'
+smartrag run source add --kb edinet --source data /data/EDINET_DATA/rag/data --exclude 'drafts/'
 smartrag run source add --kb legal --source share /mnt/legal-share --allow-missing=true
+smartrag run source add --kb legal --source manuals --dialect local_folder \
+    --location '{"path": "/srv/share/manuals"}'
 ```
 
 #### `source set`
 
 ```
-smartrag run source set --kb ID --source SID [--include GLOB]... [--exclude GLOB]...
-                        [--recursive=true|false]
+smartrag run source set --kb ID --source SID [--include PATTERN]… [--exclude PATTERN]…
+                        [--location JSON] [--credentials JSON]
 ```
 
 Changes a source in `config.yaml`, keeping the file's comments; what is not given stays.
-`--include` and `--exclude` each replace their whole list; `--include=` (empty) clears it.
-The next `kb sync` adds the files that now match and removes the documents of those that
-no longer do. `source list` shows each source's documents in the index (`-` before the
-first sync).
+Each option replaces its setting as a whole: `--include` and `--exclude` their whole list
+(`--include=`, empty, clears it), `--location` and `--credentials` their whole object. The
+dialect of a source does not change. The next `kb sync` adds the files that are now listed
+and removes the documents of those that no longer are.
 
 ```sh
-smartrag run source set --kb legal --source share --include '**/*.pdf' --include '**/*.docx'
+smartrag run source set --kb legal --source share --include '*.pdf' --include '*.docx'
+smartrag run source set --kb legal --source share --location '{"path": "/mnt/legal-share-2"}'
 ```
 
 #### `source remove`
@@ -558,9 +703,10 @@ smartrag run source remove --kb legal --source share --yes
 smartrag run source test --kb ID --source SID [--sample N]
 ```
 
-Walks the source the way `kb sync` would, without reading file contents or changing
-anything, and reports how many files would be read, by type, which were skipped and why,
-and the paths that could not be read. `--sample N` (default 10, 0–1000) lists that many of
+Lists the source the way `kb sync` would, without changing anything, and reports how many
+files would be read, by type, how many were left out and why, and the paths that could not
+be read. Of a file's content it reads at most the first 8 KiB, and only when the file's
+extension does not tell whether it is text. `--sample N` (default 10, 0–1000) lists that many of
 the matching paths. Run it after `source add`, or after editing a source's patterns.
 
 ```sh
@@ -594,20 +740,21 @@ json` gives the same as data.
 
 Attributes are facts about a document that are not in the file itself, such as a company
 code or a fiscal year. Whoever publishes the files (for example the program that downloaded
-them) writes them into a folder **beside** the source folder, named after it with
-`.attributes` added:
+them) writes them into the folder `.attributes` **in** the source folder:
 
 ```
-rag/
-├── data/                  the source folder (source add … rag/data)
-└── data.attributes/
-    ├── attributes.jsonl   required
-    └── schema.json        optional
+rag/data/                      the source folder (source add … rag/data)
+├── .attributes/
+│   ├── attributes.jsonl       required
+│   └── schema.json            optional
+└── yuho/…                     the documents
 ```
 
 Every `kb sync` and `kb reindex` reads this folder and applies it if it changed; there is no
 separate command, and the location cannot be changed. A source without such a folder has no
-attributes. The folder is never indexed as documents, even by a source that contains it.
+attributes, and neither has a source that is one file. A folder of that name is never indexed
+as documents, at any depth; only the one directly in the source folder is read. It must be a
+real folder, not a symbolic link.
 
 **Agents see every attribute.** Whatever `attributes.jsonl` holds is shown to agents with
 each search result, and can go from there to the model's provider and into answers. Leave
@@ -655,7 +802,11 @@ attributes data: 36,060 rows applied
 
 ## Extraction
 
-The extraction pipeline is being built piece by piece; the first piece is the table converter.
+Every file becomes text before it is cut into chunks. The [supported file types](#notes) have
+extractors of their own, which keep headings, pages and tables; any other text file is read as
+it is. Every heading can be searched, also one with no text under it; a file without any text, such as
+a scanned PDF or slides that hold only pictures, is skipped. Tables go through one
+converter, which can be tried on its own:
 
 ```sh
 python -m smartrag.extract 見積.xlsx            # each table as TSV, under its sheet and cell range
@@ -669,8 +820,6 @@ the chunker can break between rows and repeat the header at the top of every chu
 CSV encodings are detected (cp932 before cp1252) and the delimiter is sniffed. Hidden sheets
 are skipped unless asked for. Best effort: side-by-side tables with no blank row between
 them become one block, and multi-row headers become a header plus data rows.
-- Destructive commands ask first, and need `--yes` when there is no terminal.
-- Exit codes: `0` success, `1` failed, `2` usage error (`kb sync` adds `3` and `130`).
 
 ## Embedding providers
 
@@ -696,7 +845,7 @@ embedding:
 ```
 
 - The index records its **vector space**: the model's compatibility id, the dimensions, and how
-  queries and documents are marked. A model in another space needs `kb reindex --rebuild`; one
+  queries and documents are marked. A model in another space needs `kb reindex`; one
   in the same space (harrier `@32k` → `@8k`, `voyage-4` → `voyage-4-lite`) needs nothing.
 - Only `gotoai` and `custom` take a `base_url`: `gotoai` uses GotoAI's endpoint unless the kb
   names its own OumiGo deployment (`base_url: ${GOTOAI_EMBED_BASE_URL}`, say), and `custom`
@@ -714,6 +863,9 @@ embedding:
   with `prefix: {query: "…{text}", document: "…{text}"}`.
 
 ## Web API (query plane)
+
+**Not served yet.** These routes are the contract as tested on an in-memory engine. The served
+API will name the kb in each request, so the paths will change.
 
 | Method & path | Purpose |
 |---|---|
@@ -748,7 +900,8 @@ the address bar. An address without the token shows a box to enter it. The conso
 are in Japanese. So far:
 
 - **知識ベース一覧** (kbs): each kb with its state (正常, 使用中 and by which command,
-  設定エラー and why). Each kb's id opens its page.
+  設定エラー and why, 再作成が必要 when [another version](#versions) built its index). Each
+  kb's id opens its page.
 - **知識ベースを新規作成** opens, in a new tab, the page that creates a kb as `kb new` does:
   基本情報 (id, title, description, local or remote) and 埋込APIプロバイダー (the provider,
   its model, and for a custom endpoint its URL, key variable, dimensions and input limit)
@@ -757,11 +910,11 @@ are in Japanese. So far:
   description editable, and the provider and model can be changed until the first sync, as
   `kb set` does. データソース lists the kb's sources, and データソースを追加 adds one as
   `source add` does: an id, a folder on the server (typed, or picked in a folder browser)
-  with its attributes folder `<folder>.attributes/` shown and checked (a missing one is fine),
+  with its attributes folder `<folder>/.attributes/` shown and checked (a missing one is fine),
   and the file types to take (all by default), which become include or exclude patterns.
   Until a source's first indexing, its row offers 対応ファイル種類を編集 and リストから削除;
   after it, the row shows how many documents it has in the index.
-  インデックス builds and updates the index as `kb sync` and `kb reindex --rebuild --from-scratch` do, in
+  インデックス builds and updates the index as `kb sync` and `kb reindex` do, in
   the background, with a progress bar updated every 10 seconds, 中止, and the history of
   every run from `history.db` (times in JST), 25, 50 or 100 rows a page. スケジュール is still to come.
 - **設定情報** (settings): the kbs' home folder in effect. The console never shows
@@ -796,10 +949,11 @@ smartrag mcp [--env FILE] [--home DIR] [--project N] [--allow-kb ID]...     # MC
 | `read(kb_id, chunk_id, scope, cursor)` | A passage widened to `neighbors`, its `section` or the `document`, in pages |
 
 - **Read-only.** Agents never sync or change a kb.
-- **Agents see only usable kbs:** local, with at least one indexed document, built
-  with the configured model's vector space, and with a description. The set is fixed at startup (it is
-  in the server instructions and the `kb_id` enum) and re-checked on every call; any other
-  kb id is refused as `not_found`. `--allow-kb` narrows it further.
+- **Agents see only usable kbs:** local, with a description and at least one indexed
+  document, in the configured model's vector space, and built by a compatible
+  [version](#versions). The set is fixed at startup (it is in the server instructions and
+  the `kb_id` enum) and re-checked on every call; any other kb id is refused as `not_found`.
+  `--allow-kb` narrows it further.
 - **Citations carry the document's full path** (`file_path`), unless the kb's config sets
   `agent.show_paths: false`, and its `link`; error messages never carry paths. Titles are
   cut to file names. Compact results carry neither attributes nor `file_path`; `read`
@@ -820,13 +974,15 @@ src/smartrag/
   errors.py        errors with stable codes
   paging.py        opaque cursors bound to their request
   engine/          RetrievalEngine protocol; in-memory engine + sample corpus for tests
-  kb/              knowledge bases: home, config.yaml schema, lock, sources (core library)
+  kb/              knowledge bases (core library): home, config.yaml schema, lock, sources,
+                   sync, reindex, attributes, run history
+  storage/         where sources live: the dialect interface, the local folder dialect,
+                   include/exclude patterns
   extract/         source files to text; tabular.py: CSV/TSV/Excel to TSV table blocks
   chunking.py      units to chunks; index/: SQLite store and bigram lexify
   embedding/       provider catalog, resolve, dialects (marking, wire), the HTTP embedder
-                   kb/sync.py: the sync
   search/          kb search (hybrid, RRF, paging), kb read and kb describe
-  agent/           the agent's view: usable kbs, results without paths, fast-failing embedders
+  agent/           the agent's view: usable kbs, safe errors, fast-failing embedders
   mcp/             MCP server over agent/ (`smartrag mcp`)
   api/             FastAPI app: query routes, ops routes, error shape
   console/         the web console: pages over the core library, sign-in and its guard

@@ -108,7 +108,7 @@ ROLE_NOTES = {"title": "文書のタイトルとして使います", "link": "�
 
 def _attributes_folder(source_path: str, *, schema: bool = True) -> dict[str, Any]:
     """The attributes folder a source folder would have, and what is in it. A source's
-    attributes always live beside it, in `<folder>.attributes/`; a missing one is fine."""
+    attributes always live in it, in `.attributes/`; a missing one is fine."""
     if not source_path:
         return {"path": "", "state": None, "files": []}
     folder = attributes_dir(Path(source_path).expanduser())
@@ -118,7 +118,11 @@ def _attributes_folder(source_path: str, *, schema: bool = True) -> dict[str, An
     info: dict[str, Any] = {"path": str(folder), "state": state, "files": files}
     if schema and SCHEMA_FILE in files:
         warnings: list[str] = []
-        declared = read_schema(folder / SCHEMA_FILE, warnings)
+        try:
+            declared = read_schema((folder / SCHEMA_FILE).read_bytes(), warnings)
+        except OSError as exc:
+            declared = None
+            warnings.append(f"{SCHEMA_FILE} cannot be read ({exc.strerror})")
         info["schema"] = [_schema_row(name, spec) for name, spec in (declared or {}).items()]
         info["schema_warnings"] = warnings
     return info
@@ -168,7 +172,7 @@ def _duration(seconds: float | None) -> str:
 
 def _run_row(run: RunRow) -> dict[str, Any]:
     """A finished run as the task history shows it."""
-    kind = {"reindex-rebuild": "再作成", "reindex-stale": "古い文書の再処理"}.get(run.operation)
+    kind = {"reindex": "再作成"}.get(run.operation)
     if kind is None:
         kind = "新規" if run.created_index else "更新"
     state = RUN_STATES[run.state]
@@ -208,7 +212,9 @@ def _job_view(snapshot: dict[str, Any]) -> dict[str, Any]:
     elif snapshot["pausing"]:
         status = "一時停止しています…（処理中の文書が終わると止まります）"
     elif snapshot["waiting"]:
-        status = f"レート制限のため {int(snapshot['waiting'])} 秒待っています"
+        cause = ("ストレージが応答しない" if snapshot.get("waiting_for") == "storage"
+                 else "レート制限の")
+        status = f"{cause}ため {int(snapshot['waiting'])} 秒待っています"
     elif total is None:
         status = "ファイルを数えています…"
     else:
@@ -234,7 +240,8 @@ def _next_source_id(taken: set[str]) -> str:
     while f"source-{number}" in taken:
         number += 1
     return f"source-{number}"
-STATUSES = {"ok": "正常", "locked": "使用中", "config_error": "設定エラー"}
+STATUSES = {"ok": "正常", "locked": "使用中", "config_error": "設定エラー",
+            "version_mismatch": "再作成が必要"}
 PROVIDER_LABELS = {
     "gotoai": "GotoAI",
     "voyage_ai": "Voyage AI",

@@ -1,4 +1,4 @@
-"""`kb sync`: change detection, the deletion sweep, vector reuse, and the CLI."""
+"""`kb sync`: the delta of each source, what is done with it, and the CLI."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from typer.testing import CliRunner
 
 from smartrag.errors import ConfigError, EmbedderUnavailable
 from smartrag.index import SqliteIndex
-from smartrag.kb import Home, add_source, remove_source
+from smartrag.kb import Home, add_source, remove_source, update_source
 from smartrag.kb.sync import sync_kb
+from smartrag.search import search_kb
+from smartrag.storage.local import LocalFolder
 
 
 class FakeEmbedder:
@@ -51,6 +53,29 @@ def _store(home):
     return SqliteIndex.open(home.project_dir / "legal" / "index.db", readonly=True)
 
 
+def _rows(home, columns="path, status", where="1 = 1"):
+    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
+    try:
+        return db.execute(f"SELECT {columns} FROM documents WHERE {where} "
+                          "ORDER BY path").fetchall()
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """The keys of the objects a sync opens."""
+    opened: list[str] = []
+    real = LocalFolder.read_object
+
+    def read_object(self, key, **options):
+        opened.append(key)
+        return real(self, key, **options)
+
+    monkeypatch.setattr(LocalFolder, "read_object", read_object)
+    return opened
+
+
 def test_first_sync_indexes_and_records_skips(home, docs):
     add_source(home, "legal", "docs", str(docs))
     embedder = FakeEmbedder()
@@ -65,6 +90,25 @@ def test_first_sync_indexes_and_records_skips(home, docs):
     assert report.report_path
     with open(report.report_path, encoding="utf-8") as handle:
         assert json.load(handle)["kb"] == "legal"
+
+
+def test_a_document_is_stored_under_its_key_with_its_tag_and_hash(home, docs):
+    (docs / "sub").mkdir()
+    (docs / "sub" / "memo.md").write_text("# Memo\n\n本文です。\n", encoding="utf-8")
+    add_source(home, "legal", "docs", str(docs))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    info = (docs / "sub" / "memo.md").stat()
+    row = _rows(home, "object_key, parent_key, name, path, content_tag, size, modified_ns, "
+                      "content_hash, file_type", "name = 'memo.md'")[0]
+    assert row == ("sub/memo.md", "sub", "memo.md", "sub/memo.md",
+                   f"{info.st_size}:{info.st_mtime_ns}", info.st_size, info.st_mtime_ns,
+                   hashlib.sha256((docs / "sub" / "memo.md").read_bytes()).hexdigest(), "md")
+    store = _store(home)
+    state = store.source_state("docs")
+    assert (state.dialect, state.root_kind, state.delta_token) == ("local_folder", "folder", "0")
+    assert state.synced_at and state.settings_digest
+    assert store.meta("pipeline_version_hash")
+    store.close()
 
 
 def test_tokens_embedded_count_only_new_chunks(home, docs):
@@ -92,52 +136,108 @@ def test_text_files_without_an_extractor_are_indexed_and_binaries_skipped(home, 
     assert {issue.path for issue in report.issues} == {"image.png", "blob.dat"}
 
 
-def test_files_skipped_by_an_older_extractor_are_checked_again(home, docs, monkeypatch):
-    import smartrag.kb.sync as sync_module
-
-    (docs / "config.yaml").write_text("休暇: 年10日\n", encoding="utf-8")
-    add_source(home, "legal", "docs", str(docs))
-    monkeypatch.setattr(sync_module, "unsupported_reason",
-                        lambda path: "unsupported file type .yaml"
-                        if path.suffix == ".yaml" else None)
-    monkeypatch.setattr(sync_module, "EXTRACTOR_VERSION", "old")
-    assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.skipped == 2  # and image.png
-    monkeypatch.undo()
-    embedder = FakeEmbedder()
-    report = sync_kb(home, "legal", embedder=embedder)
-    assert (report.counts.updated, report.counts.skipped) == (3, 1)  # config.yaml now ok
-    assert report.chunks_embedded == 1, "only the new file's chunk is embedded"
-
-
-def test_unchanged_files_are_not_reprocessed_or_retried(home, docs):
+def test_unchanged_files_are_not_opened_or_retried(home, docs, reads):
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert sorted(reads) == ["image.png", "notes.md", "規程.txt"]
+    reads.clear()
     embedder = FakeEmbedder()
-    again = sync_kb(home, "legal", embedder=embedder)
+    events: list[dict] = []
+    again = sync_kb(home, "legal", embedder=embedder, progress=events.append)
     assert again.counts.unchanged == 3 and again.counts.skipped == 0
-    assert embedder.calls == []
+    assert embedder.calls == [] and reads == []  # the skipped image.png is not tried again
+    assert again.sources[0].files == 3
+    assert {"event": "plan", "files": 0} in events
+    assert not [e for e in events if e["event"] == "document"]
 
 
-def test_a_touched_file_with_the_same_bytes_is_only_restamped(home, docs):
+def test_a_touched_file_with_the_same_bytes_is_only_restamped(home, docs, reads):
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
+    indexed_at = _rows(home, "indexed_at", "name = 'notes.md'")
     stat = (docs / "notes.md").stat()
     os.utime(docs / "notes.md", ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    reads.clear()
     embedder = FakeEmbedder()
     report = sync_kb(home, "legal", embedder=embedder)
     assert report.counts.unchanged == 3 and embedder.calls == []
+    assert reads == ["notes.md"]  # read once, to see that its bytes are the same
+    assert _rows(home, "content_tag, modified_ns", "name = 'notes.md'") == [
+        (f"{stat.st_size}:{stat.st_mtime_ns + 10**9}", stat.st_mtime_ns + 10**9)]
+    assert _rows(home, "indexed_at", "name = 'notes.md'") == indexed_at
+    reads.clear()
+    assert sync_kb(home, "legal", embedder=embedder).counts.unchanged == 3 and reads == []
 
 
-def test_an_edit_reembeds_only_changed_chunks(home, docs):
+def test_an_edited_document_is_embedded_again_in_full(home, docs):
     add_source(home, "legal", "docs", str(docs))
-    first = sync_kb(home, "legal", embedder=FakeEmbedder())
-    with open(docs / "notes.md", "a", encoding="utf-8") as handle:
-        handle.write("\n## Added\n\nA new paragraph.\n")
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    with open(docs / "規程.txt", "a", encoding="utf-8") as handle:
+        handle.write("\n第4章 手当\n\n" + "通勤手当を支給する。" * 20 + "\n")
     embedder = FakeEmbedder()
     report = sync_kb(home, "legal", embedder=embedder)
     assert report.counts.updated == 1 and report.counts.unchanged == 2
-    assert 0 < report.chunks_embedded < first.chunks_written + 1
-    assert sum(embedder.calls) == report.chunks_embedded
+    chunks = _rows(home, "chunk_count", "name = '規程.txt'")[0][0]
+    assert chunks > 1 and report.chunks_written == report.chunks_embedded == chunks
+    assert report.chunks_reused == 0 and sum(embedder.calls) == chunks
+    assert search_kb(home, "legal", "通勤手当", search_mode="keyword").results
+
+
+def test_a_file_that_failed_is_not_tried_again_until_it_changes(home, docs, reads, monkeypatch):
+    import smartrag.kb.sync as sync_module
+    from smartrag.extract.tabular import ExtractError
+
+    real = sync_module.extract
+
+    def extract(path):
+        if path.name == "notes.md" and "Short" in path.read_text(encoding="utf-8"):
+            raise ExtractError("the file is damaged")
+        return real(path)
+
+    monkeypatch.setattr(sync_module, "extract", extract)
+    add_source(home, "legal", "docs", str(docs))
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.counts.failed == 1 and report.counts.added == 1
+    assert _rows(home, "status, reason", "name = 'notes.md'") == [
+        ("failed", "the file is damaged")]
+    reads.clear()
+    again = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert again.counts.failed == 0 and again.counts.unchanged == 3 and reads == []
+    (docs / "notes.md").write_text("# Notes\n\nA repaired note about holidays.\n",
+                                   encoding="utf-8")
+    repaired = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert repaired.counts.updated == 1 and reads == ["notes.md"]
+    assert _rows(home, "status, reason", "name = 'notes.md'") == [("ok", None)]
+
+
+def test_a_renamed_file_is_one_removed_and_one_added(home, docs):
+    add_source(home, "legal", "docs", str(docs))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    (docs / "notes.md").rename(docs / "memo.md")
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert (report.counts.added, report.counts.removed, report.counts.unchanged) == (1, 1, 2)
+    assert [row[0] for row in _rows(home)] == ["image.png", "memo.md", "規程.txt"]
+
+
+def test_a_file_changed_between_the_listing_and_the_read_keeps_the_tag_of_its_bytes(
+        home, docs, monkeypatch):
+    add_source(home, "legal", "docs", str(docs))
+    real = LocalFolder.read_object
+
+    def read_object(self, key, **options):
+        if key == "notes.md":
+            (docs / "notes.md").write_text("# Notes\n\nWritten after the listing.\n",
+                                           encoding="utf-8")
+        return real(self, key, **options)
+
+    monkeypatch.setattr(LocalFolder, "read_object", read_object)
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    monkeypatch.undo()
+    info = (docs / "notes.md").stat()
+    assert _rows(home, "content_tag, size, modified_ns, content_hash", "name = 'notes.md'") == [
+        (f"{info.st_size}:{info.st_mtime_ns}", info.st_size, info.st_mtime_ns,
+         hashlib.sha256((docs / "notes.md").read_bytes()).hexdigest())]
+    assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.unchanged == 3
 
 
 def test_deleted_files_are_swept(home, docs):
@@ -155,8 +255,136 @@ def test_an_unavailable_source_removes_nothing(home, docs, tmp_path):
     report = sync_kb(home, "legal", embedder=FakeEmbedder())
     assert report.counts.removed == 0
     source = next(s for s in report.sources if s.source == "docs")
-    assert not source.complete and "kept" in (source.note or "")
+    assert not source.complete
+    assert "not mounted?" in source.note and "nothing of this source was changed" in source.note
+    assert report.attributes[0].status == "kept"
     assert _store(home).stats().ok == 2
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_unavailable_source_fails_the_run_and_the_others_are_synced(home, docs, tmp_path,
+                                                                       monkeypatch, dry_run):
+    from smartrag.cli.main import app
+
+    (tmp_path / "gone").mkdir()
+    add_source(home, "legal", "gone", str(tmp_path / "gone"))
+    add_source(home, "legal", "docs", str(docs))
+    (tmp_path / "gone").rmdir()
+    monkeypatch.setattr("smartrag.kb.sync.open_embedder", lambda *_a, **_k: FakeEmbedder())
+    result = CliRunner().invoke(app, ["run", "--home", str(home.root), "kb", "sync", "--kb",
+                                      "legal", *(["--dry-run"] if dry_run else [])])
+    assert result.exit_code == 1 and "error: source 'gone': " in result.stdout
+    assert "2 added" in result.stdout
+    if not dry_run:
+        assert result.stdout.startswith("Sync incomplete: kb 'legal'")
+        assert _store(home).stats().ok == 2
+
+
+def test_a_file_with_only_headings_is_found(home, docs):
+    (docs / "title.md").write_text("# Parking permits\n\n## Visitors\n", encoding="utf-8")
+    add_source(home, "legal", "docs", str(docs))
+    assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.added == 3
+    for query in ("parking", "visitors"):
+        hits = search_kb(home, "legal", query, search_mode="keyword", include=["text"]).results
+        assert [hit.text for hit in hits] == ["Parking permits\nVisitors"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_folder_that_cannot_be_read_removes_nothing(home, docs):
+    (docs / "sub").mkdir()
+    (docs / "sub" / "memo.md").write_text("# Memo\n\n本文です。\n", encoding="utf-8")
+    add_source(home, "legal", "docs", str(docs))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    (docs / "notes.md").unlink()
+    (docs / "new.md").write_text("# New\n\n追加の文書。\n", encoding="utf-8")
+    (docs / "sub").chmod(0)
+    try:
+        report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    finally:
+        (docs / "sub").chmod(0o755)
+    source = report.sources[0]
+    assert not source.complete and "2 documents not seen were kept" in source.note
+    assert report.counts.removed == 0 and report.counts.added == 1  # new files still come in
+    assert [row[0] for row in _rows(home)] == [
+        "image.png", "new.md", "notes.md", "sub/memo.md", "規程.txt"]
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.sources[0].complete and report.counts.removed == 1
+
+
+def test_a_source_that_lists_as_empty_loses_its_documents(home, docs, tmp_path):
+    add_source(home, "legal", "docs", str(docs))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    docs.rename(tmp_path / "unmounted")
+    docs.mkdir()  # the empty folder an unmounted share leaves behind
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.sources[0].complete and report.counts.removed == 3
+    assert _rows(home) == []
+
+
+def test_changed_patterns_take_effect_at_the_next_sync(home, docs):
+    add_source(home, "legal", "docs", str(docs))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    update_source(home, "legal", "docs", exclude=["*.md"])
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert (report.counts.removed, report.counts.added) == (1, 0)
+    assert [row[0] for row in _rows(home)] == ["image.png", "規程.txt"]
+    update_source(home, "legal", "docs", exclude=[])
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert (report.counts.removed, report.counts.added) == (0, 1)
+    update_source(home, "legal", "docs", include=["*.md"])
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.counts.removed == 2 and [row[0] for row in _rows(home)] == ["notes.md"]
+
+
+def test_a_one_file_source(home, docs):
+    add_source(home, "legal", "one", str(docs / "notes.md"))
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.counts.added == 1 and report.sources[0].files == 1
+    assert _rows(home, "object_key, path") == [("notes.md", "notes.md")]
+    store = _store(home)
+    assert store.source_state("one").root_kind == "file"
+    store.close()
+    hit = search_kb(home, "legal", "holidays", search_mode="keyword").results[0]
+    assert hit.citation.file_path == str(docs / "notes.md")
+    assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.unchanged == 1
+
+
+def test_a_citation_gives_the_full_path_built_from_the_source(home, docs):
+    (docs / "sub").mkdir()
+    (docs / "sub" / "memo.md").write_text("# Memo\n\n出張の精算について。\n", encoding="utf-8")
+    add_source(home, "legal", "docs", str(docs))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    hit = search_kb(home, "legal", "出張", search_mode="keyword").results[0]
+    assert hit.citation.path == "sub/memo.md"
+    assert hit.citation.file_path == str(docs / "sub" / "memo.md")
+
+
+class FailsAfter(FakeEmbedder):
+    def __init__(self, requests: int) -> None:
+        super().__init__()
+        self.left = requests
+
+    def embed(self, texts, input_type):
+        if self.left <= 0:
+            raise EmbedderUnavailable("endpoint down")
+        self.left -= 1
+        return super().embed(texts, input_type)
+
+
+def test_a_stopped_sync_is_continued_by_the_next(home, docs, reads):
+    (docs / "more.md").write_text("# More\n\n追加の文書。\n", encoding="utf-8")
+    add_source(home, "legal", "docs", str(docs))
+    stopped = sync_kb(home, "legal", embedder=FailsAfter(1))
+    assert stopped.error == "endpoint down" and stopped.counts.added == 1
+    store = _store(home)
+    assert store.source_state("docs").synced_at == ""  # opened, never finished
+    store.close()
+    done = {row[0] for row in _rows(home)}
+    reads.clear()
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.error is None and report.counts.added == 2
+    assert not done & set(reads)  # what the stopped run wrote is not read again
+    assert _store(home).source_state("docs").synced_at
 
 
 def test_dry_run_writes_nothing(home, docs):
@@ -165,6 +393,20 @@ def test_dry_run_writes_nothing(home, docs):
     assert report.dry_run and report.counts.added == 2 and report.tokens_estimated > 0
     assert not (home.project_dir / "legal" / "index.db").exists()
     assert list((home.project_dir / "legal" / "runs").iterdir()) == []
+
+
+def test_dry_run_reports_the_delta_of_an_indexed_kb(home, docs):
+    add_source(home, "legal", "docs", str(docs))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    before = _rows(home, "path, content_tag, indexed_at")
+    (docs / "notes.md").unlink()
+    (docs / "new.md").write_text("# New\n\n追加の文書。\n", encoding="utf-8")
+    with open(docs / "規程.txt", "a", encoding="utf-8") as handle:
+        handle.write("追記。\n")
+    report = sync_kb(home, "legal", dry_run=True)
+    counts = report.counts
+    assert (counts.added, counts.updated, counts.removed, counts.unchanged) == (1, 1, 1, 1)
+    assert _rows(home, "path, content_tag, indexed_at") == before
 
 
 def _switch_model(home, kb, old, new):
@@ -186,10 +428,9 @@ def test_a_profile_in_the_same_vector_space_keeps_every_vector(home, docs):
     first = sync_kb(home, "multi", embedder=FakeEmbedder())
     _switch_model(home, "multi", "harrier-oss-v1-0.6b@32k", "harrier-oss-v1-0.6b@8k")
     embedder = FakeEmbedder()
-    second = sync_kb(home, "multi", embedder=embedder, force=True)  # every file processed
+    second = sync_kb(home, "multi", embedder=embedder)
     assert second.vector_space == first.vector_space
-    assert second.counts.updated == 2 and embedder.calls == []
-    assert second.chunks_reused == first.chunks_written
+    assert second.counts.unchanged == 3 and embedder.calls == []
     store = SqliteIndex.open(home.project_dir / "multi" / "index.db", readonly=True)
     assert store.meta("model_profile_id") == "harrier-oss-v1-0.6b@8k"
     store.close()
@@ -245,9 +486,29 @@ def test_removing_a_source_removes_its_documents(home, docs):
     db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     assert db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM contents").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM source_state").fetchone()[0] == 0
 
 
-def test_identical_files_share_vectors(home, tmp_path):
+def test_a_source_taken_out_of_the_config_by_hand_is_swept(home, docs, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "a.md").write_text("# A\n\n別の文書。\n", encoding="utf-8")
+    add_source(home, "legal", "docs", str(docs))
+    add_source(home, "legal", "other", str(other))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    config = home.project_dir / "legal" / "config.yaml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text[:text.index("  - id: other")] + text[text.index("agent:"):],
+                      encoding="utf-8")
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    swept = next(s for s in report.sources if s.source == "other")
+    assert swept.removed == 1 and report.counts.removed == 1
+    store = _store(home)
+    assert store.source_ids() == {"docs"}
+    store.close()
+
+
+def test_identical_files_share_their_text_and_each_is_embedded(home, tmp_path):
     root = tmp_path / "dup"
     root.mkdir()
     for name in ("a.txt", "b.txt"):
@@ -255,7 +516,10 @@ def test_identical_files_share_vectors(home, tmp_path):
     add_source(home, "legal", "dup", str(root))
     embedder = FakeEmbedder()
     report = sync_kb(home, "legal", embedder=embedder)
-    assert report.counts.added == 2 and report.chunks_reused == report.chunks_written // 2
+    assert report.counts.added == 2
+    assert report.chunks_embedded == report.chunks_written and report.chunks_reused == 0
+    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
+    assert db.execute("SELECT COUNT(*) FROM contents").fetchone()[0] == 1
 
 
 def test_keyword_search_over_the_index(home, docs):
@@ -285,31 +549,19 @@ def test_cli_dry_run_json_lines_and_exit_codes(home, docs, monkeypatch):
     assert result.exit_code == 3  # image.png was skipped
 
 
-def test_a_new_pipeline_version_never_reads_stale_text(home, tmp_path, monkeypatch):
-    """Regression: extracted text was keyed by the file's bytes alone, so re-extracting
-    an unchanged file with a newer extractor kept the old text under the new chunks."""
+def test_an_index_of_another_pipeline_version_hash_is_not_added_to(home, docs, monkeypatch):
     import smartrag.kb.sync as sync_module
-    from smartrag.extract.units import Extracted, Unit
-    from smartrag.search import read_chunk
 
-    root = tmp_path / "one"
-    root.mkdir()
-    (root / "a.txt").write_text("placeholder", encoding="utf-8")
-    add_source(home, "legal", "one", str(root))
-    monkeypatch.setattr(sync_module, "extract",
-                        lambda path: Extracted(units=[Unit("old wording of the text")]))
+    add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
-
-    monkeypatch.setattr(sync_module, "extract",
-                        lambda path: Extracted(units=[Unit("brand new wording, longer than before")]))
-    monkeypatch.setattr(sync_module, "pipeline_version", lambda config: "v-next")
-    report = sync_kb(home, "legal", embedder=FakeEmbedder())
-    assert report.counts.updated == 1
-
-    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
-    chunk_id = db.execute("SELECT chunk_id FROM chunks").fetchone()[0]
-    read = read_chunk(home, "legal", chunk_id)
-    assert read.chunks[0].text == "brand new wording, longer than before"
+    (docs / "new.md").write_text("# New\n\n追加の文書。\n", encoding="utf-8")
+    monkeypatch.setattr(sync_module, "EXTRACTOR_VERSION", "another")
+    with pytest.raises(ConfigError, match="pipeline version hash"):
+        sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert len(_rows(home)) == 3
+    assert search_kb(home, "legal", "holidays", search_mode="keyword").results
+    monkeypatch.undo()
+    assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.added == 1
 
 
 def test_the_gate_pauses_between_documents_and_is_not_work(tmp_path):
@@ -372,7 +624,8 @@ def test_embedding_parallelism_from_an_env_file(tmp_path, monkeypatch):
     from smartrag.cli.main import app
 
     for name in ("SMARTRAG_EMBEDDING_PARALLELISM", "SMARTRAG_HOME"):
-        monkeypatch.delenv(name, raising=False)  # restored after the test; --env sets them
+        monkeypatch.setenv(name, "")  # so that it is restored after the test; --env sets it
+        monkeypatch.delenv(name)
     home = tmp_path / "home"
     docs = tmp_path / "docs"
     docs.mkdir()
@@ -414,3 +667,49 @@ def test_embedding_parallelism_is_at_most_four_everywhere(tmp_path):
                     encoding="utf-8")
     listed = home.list().kbs[0]
     assert listed.status == "config_error" and "parallelism" in listed.error
+
+
+def test_the_same_bytes_under_another_extension_have_their_own_text(home, tmp_path):
+    root = tmp_path / "pages"
+    root.mkdir()
+    page = "<html><body><h1>Rules</h1><p>Holiday rules apply to all staff.</p></body></html>"
+    (root / "a.txt").write_text(page, encoding="utf-8")
+    add_source(home, "legal", "pages", str(root))
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    (root / "a.txt").rename(root / "a.html")
+    sync_kb(home, "legal", embedder=FakeEmbedder())
+    hits = search_kb(home, "legal", "holiday", search_mode="keyword", include=["text"]).results
+    assert [hit.text.splitlines()[-1] for hit in hits] == ["Holiday rules apply to all staff."]
+    db = sqlite3.connect(home.project_dir / "legal" / "index.db")
+    assert db.execute("SELECT file_type FROM contents").fetchall() == [("html",)]
+
+
+def test_a_folder_that_goes_away_during_a_sync_fails_no_file(home, docs, tmp_path, monkeypatch):
+    add_source(home, "legal", "docs", str(docs))
+    monkeypatch.setenv("SMARTRAG_STORAGE_RETRY_WAIT_SECONDS", "0")
+    real = LocalFolder.read_object
+
+    def read_object(self, key, **options):
+        if key == "規程.txt" and docs.exists():
+            docs.rename(tmp_path / "unmounted")
+        return real(self, key, **options)
+
+    monkeypatch.setattr(LocalFolder, "read_object", read_object)
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert "not mounted?" in report.error and report.storage_retries == 3
+    assert report.counts.failed == 0 and "規程.txt" not in [row[0] for row in _rows(home)]
+    monkeypatch.undo()
+    (tmp_path / "unmounted").rename(docs)
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.error is None and report.counts.added >= 1 and len(_rows(home)) == 3
+
+
+def test_a_large_local_file_is_skipped_until_the_limit_allows_it(home, docs, reads, monkeypatch):
+    (docs / "big.md").write_text("# Big\n\n" + "Parking rules. " * 80_000, encoding="utf-8")
+    add_source(home, "legal", "docs", str(docs))
+    monkeypatch.setenv("SMARTRAG_MAX_DOCUMENT_SIZE_MB", "1")
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.counts.skipped == 2 and "big.md" not in reads
+    monkeypatch.delenv("SMARTRAG_MAX_DOCUMENT_SIZE_MB")
+    report = sync_kb(home, "legal", embedder=FakeEmbedder())
+    assert report.counts.updated == 1 and report.counts.unchanged == 3

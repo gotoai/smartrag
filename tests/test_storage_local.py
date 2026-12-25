@@ -132,6 +132,31 @@ def test_settings_the_dialect_does_not_accept(location, credentials, message):
         open_source("local_folder", location, credentials)
 
 
+def test_a_location_is_stored_as_a_plain_absolute_path(tmp_path, monkeypatch):
+    normalized = LOCAL_FOLDER.normalized
+    folder = tmp_path / "規程 2026"
+    plain = {"path": str(folder.resolve())}
+    assert normalized({"path": str(folder)}) == plain
+    assert normalized({"path": f"{folder}/sub/../"}) == plain
+    assert normalized({"path": "file://" + folder.resolve().as_posix()}) == plain
+    assert normalized({"path": "FILE://localhost" + folder.resolve().as_posix()}) == plain
+    assert normalized({"path": "file://" + folder.resolve().as_posix().replace(" ", "%20")}) \
+        == plain
+    monkeypatch.chdir(tmp_path)
+    assert normalized({"path": "規程 2026"}) == plain
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert normalized({"path": "~/規程 2026"}) == plain
+    assert normalized({"path": "${DOCS}/sub"}) == {"path": "${DOCS}/sub"}
+    for refused in ("", "  ", "s3://bucket/docs", "https://example.test/docs"):
+        with pytest.raises(SettingsError):
+            normalized({"path": refused})
+
+
+def test_a_dialect_without_a_rule_stores_the_location_as_given():
+    plain = Dialect(name="plain", open=LOCAL_FOLDER.open, location=(Setting("folder"),))
+    assert plain.normalized({"folder": "a/../b"}) == {"folder": "a/../b"}
+
+
 # --- list_object -------------------------------------------------------------------
 
 

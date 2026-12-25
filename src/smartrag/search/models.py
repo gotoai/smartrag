@@ -59,8 +59,9 @@ class KbCitation(BaseModel):
 
     source_id: str
     path: str
-    file_path: str = Field(description="The file's absolute local path, or its URI for a "
-                                       "source that is not a local folder.")
+    file_path: str | None = Field(
+        default=None, description="The file's full local path. Not given for a source "
+                                  "whose documents are not local files.")
     page: int | None = None
     page_end: int | None = None
     location: str | None = Field(default=None,

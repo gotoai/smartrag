@@ -14,10 +14,10 @@ from datetime import datetime
 from pydantic import BaseModel, Field
 
 from smartrag.index import SqliteIndex
-from smartrag.kb.attributes import attributes_dir
+from smartrag.kb.attributes import FOLDER_NAME, attributes_dir
+from smartrag.kb.connect import local_root
 from smartrag.kb.home import INDEX_FILE, Home
 from smartrag.kb.models import KbStatus
-from smartrag.kb.uris import uri_to_path
 from smartrag.search.attributes import FilterableKey, key_values
 from smartrag.search.models import Scalar
 
@@ -42,7 +42,8 @@ class SourceAttributes(BaseModel):
 
 class SourceDescription(BaseModel):
     source: str
-    uri: str
+    dialect: str
+    location: dict[str, str]
     documents: int
     file_types: dict[str, int] = Field(default_factory=dict)
     modified_from: str | None = None
@@ -71,7 +72,7 @@ def describe_kb(home: Home, kb_id: str) -> KbDescribed:
             source_id = source.id
             types = counts.get(source_id, {})
             entry = SourceDescription(
-                source=source_id, uri=source.uri,
+                source=source_id, dialect=source.dialect, location=dict(source.location),
                 documents=sum(n for n, _first, _last in types.values()),
                 file_types={t: n for t, (n, _first, _last) in types.items()},
                 modified_from=_day(min((f for _n, f, _l in types.values() if f), default=None)),
@@ -79,10 +80,10 @@ def describe_kb(home: Home, kb_id: str) -> KbDescribed:
                                      default=None)))
             attribute_set = applied.get(source_id)
             if attribute_set is not None and store is not None:
-                root = uri_to_path(source.uri)
+                root = local_root(source)
                 properties = attribute_set.schema.get("properties", {})
                 entry.attributes = SourceAttributes(
-                    folder=str(attributes_dir(root)) if root is not None else "",
+                    folder=str(attributes_dir(root)) if root is not None else FOLDER_NAME,
                     rows=attribute_set.rows, applied_at=attribute_set.applied_at,
                     keys=[_key(store, source_id, name, properties.get(name, {}))
                           for name in _ordered(attribute_set.keys)])
@@ -97,7 +98,7 @@ def _documents(store: SqliteIndex) -> dict[str, dict[str, tuple[int, int | None,
     """Per source and file type: indexed documents, oldest and newest file time."""
     found: dict[str, dict[str, tuple[int, int | None, int | None]]] = {}
     for row in store.db.execute(
-            "SELECT source_id, file_type, COUNT(*), MIN(mtime_ns), MAX(mtime_ns) "
+            "SELECT source_id, file_type, COUNT(*), MIN(modified_ns), MAX(modified_ns) "
             "FROM documents WHERE status = 'ok' GROUP BY source_id, file_type "
             "ORDER BY source_id, file_type"):
         found.setdefault(row[0], {})[row[1]] = (row[2], row[3], row[4])
@@ -124,5 +125,6 @@ def _key(store: SqliteIndex, source_id: str, name: str, spec: dict[str, object])
                         enum=enum if isinstance(enum, list) else None, values=values)
 
 
-def _day(mtime_ns: int | None) -> str | None:
-    return None if mtime_ns is None else datetime.fromtimestamp(mtime_ns / 1e9).date().isoformat()
+def _day(modified_ns: int | None) -> str | None:
+    return (None if modified_ns is None
+            else datetime.fromtimestamp(modified_ns / 1e9).date().isoformat())

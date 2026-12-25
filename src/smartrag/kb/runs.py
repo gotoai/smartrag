@@ -115,15 +115,15 @@ def record_failure(home: Home, kb_id: str, operation: str, started_at: str, mess
                    interrupted: bool = False) -> SyncReport:
     """Write the report and the history row of a run that stopped before it could write
     its own."""
-    provider = model = space = version = ""
+    provider = model = space = pipeline = ""
     try:
         from smartrag.embedding.resolve import resolve
-        from smartrag.kb.sync import pipeline_version
+        from smartrag.kb.sync import pipeline_version_hash
 
         config = home.load(kb_id)
         if config.embedding is not None:
             provider, model = config.embedding.provider_id, config.embedding.model_profile_id
-            version = pipeline_version(config)
+            pipeline = pipeline_version_hash(config)
             space = resolve(config.embedding).space.key
     except (SmartRAGError, ValueError):
         pass
@@ -133,7 +133,7 @@ def record_failure(home: Home, kb_id: str, operation: str, started_at: str, mess
         started_at=started_at, finished_at=now.isoformat(timespec="seconds"),
         took_ms=max(0, int((now - datetime.fromisoformat(started_at)).total_seconds() * 1000)),
         provider_id=provider, model_profile_id=model, vector_space=space,
-        pipeline_version=version, interrupted=interrupted, error=message)
+        pipeline_version_hash=pipeline, interrupted=interrupted, error=message)
     kb_dir = home.kb_dir(kb_id)
     folder = kb_dir / RUNS_DIR
     folder.mkdir(mode=0o700, exist_ok=True)
