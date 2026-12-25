@@ -84,7 +84,9 @@ smartrag version
   and `kb new` creates the folder when it is missing. Someone who works alone never needs
   the option. `smartrag serve` works on project 0.
 - `--format text` (default) prints for people, errors on stderr. `--format json` prints one
-  JSON document on stdout, also for a failure (`{"error": {"code", "message", "details"}}`).
+  JSON document on stdout, also for a failure (`{"error": {"code", "message", "details"}}`);
+  `kb sync` and `kb reindex` print [one per line](#kb-sync). A wrong command line (exit 2) is
+  reported as text on stderr in both formats.
 - Everything after the verb (its options and arguments) may come in any order.
 - `--kb ID` is required by every command that acts on one kb, even when the project holds
   only one kb.
@@ -111,8 +113,10 @@ smartrag version
 ├── 0/                      project 0, the default
 │   └── legal/              one kb; the folder name is its id
 │       ├── config.yaml     its title, description, embedding model, chunk sizes and sources
-│       ├── index.db        documents, extracted text, chunks, vectors, keyword index
+│       ├── index.db        documents, extracted text, chunks, vectors, keyword index;
+│       │                   made by the first sync
 │       ├── history.db      one row per sync or reindex
+│       ├── smartrag.lock   only while a command changes the kb
 │       ├── runs/           the full report of each run
 │       └── cache/          vectors ready for search; made again when missing
 └── 7/                      another project
@@ -183,8 +187,8 @@ smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
                     --remote URL --token-env VAR [--remote-kb REMOTE_ID]
 ```
 
-Creates `<home>/<project>/ID/` with `config.yaml`, `cache/` and `runs/`. The first form makes
-a **local** kb: the index is built and kept on this machine.
+Creates `<home>/<project>/ID/` with `config.yaml` and, for a local kb, `cache/` and `runs/`.
+The first form makes a **local** kb: the index is built and kept on this machine.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -462,7 +466,7 @@ answer.
 |---|---|---|
 | `QUERY` | required | Natural language. A part in double quotes must appear as an exact phrase on the keyword side; quote the whole query for the shell: `'"年次有給休暇" 繰り越し'` |
 | `-k`, `--limit N` | `10` | Results per page, 1–50; 1–100 for compact results |
-| `--page N` | `1` | Page number. Use either `--page` or `--cursor`, not both |
+| `--page N` | `1` | Page number. Use either `--page` or `--cursor`, not both. Pages reach the best 200 results, or 10,000 with `--partition-by` |
 | `--cursor TOKEN` | – | The `next_cursor` of a previous `--format json` result: the next page of exactly that search. For programs |
 | `--search-mode` | `hybrid` | `hybrid`: keyword and vector results merged; `keyword`: words only; `vector`: meaning only |
 | `--group-by` | `chunk` | `chunk`: passages; `document`: one result per document |
@@ -473,7 +477,7 @@ answer.
 | `--modified-after DATE` | – | Files last modified at or after `DATE` (local time): `2026-04-01`, `2026-04-01T09:00:00` or `"2026-04-01 09:00:00"` |
 | `--modified-before DATE` | – | Files last modified before `DATE` (not including it) |
 | `--attr FILTER…` | – | Attributes, see below |
-| `--include highlights\|text…` | none | Extra fields: `highlights` (the start and end of each match in the snippet, for programs), `text` (the whole chunk). Repeat for both |
+| `--include highlights\|text…` | none | Extra fields: `highlights` (the start and end of each match in the snippet, for programs), `text` (the whole chunk). Repeat for both. Not with compact results |
 | `--snippet-chars N` | `300`, compact `120` | Snippet length in characters, 50–2000 |
 | `--partition-by KEY` | – | Split the documents by an attribute, or by `source`, and take each value's best passages: see [Partitioned search](#partitioned-search) |
 | `--top T` | `1` | With `--partition-by`: passages per value, 1–10 |
@@ -545,7 +549,7 @@ Reads a search result with its context.
 | `--chunk CHUNK_ID` | required | A chunk id from `kb search` (`chunk` in the text output, `chunk_id` in JSON) |
 | `--scope` | `chunk` | `chunk`: the chunk alone; `neighbors`: with `--window` chunks on each side; `section`: the chunks around it under the same headings (a document without headings: the whole document); `document`: the whole document |
 | `--window N` | `1` | For `--scope neighbors`: chunks on each side, 0–20 |
-| `--max-chars N` | `4000` | Characters per page, 200–100,000. Pages break between chunks |
+| `--max-chars N` | `4000` | Characters per page, 200–100,000. Pages break between chunks; a single longer chunk is cut, and the output says so |
 | `--page N` / `--cursor TOKEN` | page 1 | As for `kb search` |
 
 ```sh
@@ -656,7 +660,8 @@ apart.
 
 Some files are always left out, and no pattern brings them back: secrets (`.env`, keys,
 `.ssh`), tool folders (`.git`, `node_modules`, `.venv`), lock files and attributes folders
-(`.attributes`). `source list` prints the full list.
+(`.attributes`). `source list` prints the full list. The Smart RAG home is left out too when
+it is inside a source's folder.
 
 ```sh
 smartrag run source add --kb legal --source kitei ~/Documents/規程 --include '*.pdf' --include '*.docx'
@@ -857,7 +862,8 @@ embedding:
   a backoff doubling from 2 s to 60 s, for up to 10 minutes per request); a request still
   refused after a minute is split in halves, and later ones stay that small; fewer requests
   are kept in flight. The progress line shows each wait, the report counts them. Search does
-  not wait: it falls back to keyword results at once.
+  not wait them out: after two more tries (one in the MCP server) it falls back to keyword
+  results, and a `vector` search fails.
 - `custom` also states `model_canonical_name`, `dimensions`, `max_input_tokens` and how it
   marks queries: `dialect: openai_plain` (default), `openai_input_type`, or `openai_prefix`
   with `prefix: {query: "…{text}", document: "…{text}"}`.
@@ -900,30 +906,34 @@ the address bar. An address without the token shows a box to enter it. The conso
 are in Japanese. So far:
 
 - **知識ベース一覧** (kbs): each kb with its state (正常, 使用中 and by which command,
-  設定エラー and why, 再作成が必要 when [another version](#versions) built its index). Each
-  kb's id opens its page.
+  設定エラー and why, 再作成が必要 when [another version](#versions) built its index). A
+  kb's id opens its page, unless its config has an error.
 - **知識ベースを新規作成** opens, in a new tab, the page that creates a kb as `kb new` does:
   基本情報 (id, title, description, local or remote) and 埋込APIプロバイダー (the provider,
   its model, and for a custom endpoint its URL, key variable, dimensions and input limit)
   and チャンク設定 (the three chunk sizes).
   After 作成 the tab shows the new kb's page. There, 基本情報's 編集 makes the title and
-  description editable, and the provider and model can be changed until the first sync, as
-  `kb set` does. データソース lists the kb's sources, and データソースを追加 adds one as
+  description editable, and the provider, model and chunk sizes can be changed until the
+  first sync, as `kb set` does. データソース lists the kb's sources, and データソースを追加 adds one as
   `source add` does: an id, a folder on the server (typed, or picked in a folder browser)
   with its attributes folder `<folder>/.attributes/` shown and checked (a missing one is fine),
   and the file types to take (all by default), which become include or exclude patterns.
   Until a source's first indexing, its row offers 対応ファイル種類を編集 and リストから削除;
-  after it, the row shows how many documents it has in the index.
+  after it, the row shows how many documents it has in the index. データ属性を確認 shows the
+  source's attributes and what its `schema.json` says about them.
   インデックス builds and updates the index as `kb sync` and `kb reindex` do, in
-  the background, with a progress bar updated every 10 seconds, 中止, and the history of
+  the background, with a progress bar updated every 10 seconds, 一時停止 and 再開, 中止, and the history of
   every run from `history.db` (times in JST), 25, 50 or 100 rows a page. スケジュール is still to come.
 - **設定情報** (settings): the kbs' home folder in effect. The console never shows
   environment variables or their values.
 
 | Option | Variable | Default | Meaning |
 |---|---|---|---|
+| `--host HOST` | `SMARTRAG_HOST` | `127.0.0.1` | The loopback address both servers bind |
+| `--port PORT` | `SMARTRAG_PORT` | `8710` | The query plane's port. Nothing listens on it yet |
 | `--console=true\|false` | `SMARTRAG_CONSOLE` | `true` | Start the console. `false` leaves nothing to serve until the query plane is served |
 | `--console-port PORT` | `SMARTRAG_CONSOLE_PORT` | `8610` | The console's port; it must differ from `--port` |
+| `--log-level LEVEL` | – | `info` | How much `serve` logs, on stderr |
 | – | `SMARTRAG_CONSOLE_TOKEN` | generated at each start | The token, at least 32 characters. When set, `serve` prints the address without it |
 
 - **Loopback only, always with a token.** Whoever holds the token can do what
