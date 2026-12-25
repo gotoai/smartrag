@@ -16,9 +16,10 @@ import sqlite3
 
 from smartrag.core.errors import ChunkSuperseded, InvalidRequest, NotFound
 from smartrag.core.kb.home import Home
-from smartrag.core.search.common import decode_cursor, encode_cursor, open_kb
+from smartrag.core.search.cursors import binding as request_binding
+from smartrag.core.search.cursors import decode_cursor, encode_cursor
 from smartrag.core.search.models import KbCitation, KbReadResponse, ReadChunk, ReadScope
-from smartrag.paging import binding as request_binding
+from smartrag.core.search.open_kb import open_kb
 
 _CHUNK_SQL = (
     "SELECT c.id, c.chunk_id, c.doc_id, c.ordinal, c.prefix, c.heading_path, c.page, "

@@ -7,7 +7,7 @@ import sys
 
 from mcp import Client, StdioServerParameters
 
-from smartrag.core.kb import Home
+from smartrag.core.operations import Home
 from smartrag.interfaces.agent import QueryEmbedders
 from smartrag.interfaces.mcp import build_server
 from tests.test_search_read import CharEmbedder

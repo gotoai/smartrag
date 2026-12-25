@@ -26,7 +26,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 
 from smartrag.api.context import request_context
 from smartrag.engine.base import RequestContext, RetrievalEngine
-from smartrag.models import (
+from smartrag.engine.models import (
     DocumentResponse,
     FeedbackRequest,
     FeedbackResponse,
@@ -37,7 +37,7 @@ from smartrag.models import (
     SearchResponse,
     SourcesResponse,
 )
-from smartrag.paging import encode_cursor, search_binding
+from smartrag.engine.paging import encode_cursor, search_binding
 
 log = logging.getLogger("smartrag.query")
 

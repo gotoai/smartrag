@@ -977,20 +977,24 @@ src/smartrag/
     mcp/             MCP server over agent/ (`smartrag mcp`)
     agent/           the agent's view: usable kbs, safe errors, fast-failing embedders
   core/              all functions; imports nothing from interfaces/
+    operations.py    what the interfaces and other packages call: kbs, sources, sync,
+                     reindex, search, read, describe; and the types they return
     errors.py        errors with stable codes
     kb/              knowledge bases: home, config.yaml schema, lock, sources, attributes,
-                     run history
-    indexing/        sync and reindex
-    search/          kb search (hybrid, RRF, paging), kb read and kb describe
-    util/            what the core is built from; each part has one job
+                     run history; uses util/ only
+    indexing/        sync and reindex; uses kb/ and util/
+    search/          kb search (hybrid, RRF, paging), kb read and kb describe; uses kb/ and
+                     util/
+    util/            what the core is built from; each part has one job and knows no kbs
       storage/       where sources live: the dialect interface, the local folder dialect,
                      include/exclude patterns
       extract/       source files to text; tabular.py: CSV/TSV/Excel to TSV table blocks
       chunking.py    units to chunks
+      tokens.py      token estimate; refs.py: `${VAR}` references
       embedding/     provider catalog, resolve, dialects (marking, wire), the HTTP embedder,
                      parallel requests
-      indexdb/       the SQLite index and its keyword text
-  api/, engine/, models.py, paging.py
-                     the Web API, not served yet: routes, its engine interface with an
-                     in-memory engine for tests, schemas, cursors
+      indexdb/       the SQLite index, its keyword text and the chunk vector cache
+  api/               the Web API, not served yet: routes, error shape
+  engine/            what api/ needs: the engine interface with its schemas and cursors, and
+                     an in-memory engine for tests
 ```

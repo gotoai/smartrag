@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from smartrag.core.errors import ConfigError
-from smartrag.core.kb.config import SourceConfig, resolve_refs
+from smartrag.core.kb.config import SourceConfig
+from smartrag.core.util.refs import resolve_refs
 from smartrag.core.util.storage import (
     LOCAL_FOLDER,
     Connection,

@@ -27,6 +27,8 @@ from pydantic import BaseModel, ValidationError
 from smartrag.core.errors import SmartRAGError
 from smartrag.core.kb.home import Home
 from smartrag.core.kb.models import SyncReport
+from smartrag.core.kb.pipeline import pipeline_version_hash
+from smartrag.core.util.embedding.resolve import resolve
 
 log = logging.getLogger("smartrag.runs")
 
@@ -117,8 +119,6 @@ def record_failure(home: Home, kb_id: str, operation: str, started_at: str, mess
     its own."""
     provider = model = space = pipeline = ""
     try:
-        from smartrag.core.indexing.sync import pipeline_version_hash
-        from smartrag.core.util.embedding.resolve import resolve
 
         config = home.load(kb_id)
         if config.embedding is not None:

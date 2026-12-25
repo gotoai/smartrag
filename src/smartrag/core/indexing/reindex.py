@@ -35,9 +35,9 @@ from smartrag.core.indexing.sync import _execute, _finish, _prepare, _Run, sync_
 from smartrag.core.kb.home import INDEX_FILE, REINDEX_FILE, Home
 from smartrag.core.kb.lock import kb_lock
 from smartrag.core.kb.models import SyncReport
-from smartrag.core.search.vectors import refresh_after_write
 from smartrag.core.util.embedding.api import Embedder
 from smartrag.core.util.indexdb import SqliteIndex
+from smartrag.core.util.indexdb.vectors import refresh_after_write
 
 _SIDE_FILES = ("-wal", "-shm")
 

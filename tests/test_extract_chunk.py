@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from smartrag.core.kb.config import ChunkConfig
-from smartrag.core.util.chunking import chunk_units, estimate_tokens, fit_opath
+from smartrag.core.util.chunking import ChunkConfig, chunk_units, fit_opath
 from smartrag.core.util.extract.units import Unit, extract, heading_level
+from smartrag.core.util.tokens import estimate_tokens
 
 # --- headings ----------------------------------------------------------------------
 

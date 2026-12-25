@@ -64,7 +64,7 @@ def serve(
 
     from pydantic import ValidationError
 
-    from smartrag.core.kb import Home, resolve_home
+    from smartrag.core.operations import Home, resolve_home
     from smartrag.interfaces.cli.serve import Listener, bind, configure_logging, run, url_host
     from smartrag.interfaces.cli.settings import CONSOLE_TOKEN_MIN_LENGTH, Settings
     from smartrag.interfaces.console import create_console_app
@@ -134,7 +134,7 @@ def mcp_command(
     Always starts, even with no home or no usable kb: an MCP host shows a server that
     fails to start as broken, not as unconfigured, so a bad --env file is reported on
     stderr and the server starts without it. stdout carries only the protocol."""
-    from smartrag.core.kb import Home, resolve_home
+    from smartrag.core.operations import Home, resolve_home
     from smartrag.interfaces.cli.envfile import EnvFileError, load_env_file
     from smartrag.interfaces.mcp import run_stdio
 

@@ -18,8 +18,8 @@ from typer.testing import CliRunner
 
 from smartrag.core.errors import InvalidRequest
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import Home, add_source
 from smartrag.core.kb.models import EndpointSettings
+from smartrag.core.operations import Home, add_source
 from smartrag.core.util.embedding.pool import EmbedPool
 from smartrag.core.util.indexdb import SqliteIndex
 

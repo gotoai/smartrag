@@ -25,34 +25,62 @@
   a single sentence that is still too long is cut into windows that overlap slightly.
 * A small last chunk is merged into the one before it when they belong together.
 
-**Token counts are estimates** until the embedding model's own tokenizer is available:
-Japanese characters count 1/1.5 token each and other characters
-1/4, which errs towards smaller chunks. `TOKEN_ESTIMATOR` is part of the pipeline version.
+Token counts are estimates (`smartrag.core.util.tokens`).
 """
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 
-from smartrag.core.kb.config import ChunkConfig
-from smartrag.core.util.extract.units import Unit
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-TOKEN_ESTIMATOR = "chars-v1"
+from smartrag.core.util.extract.units import Unit
+from smartrag.core.util.tokens import estimate_tokens
+
 CHUNKER_VERSION = "5"  # 2: tables that fit in a chunk packed whole with the text around them;
 #                        3: the embedded OPath shortened to fit its budget;
 #                           heading lines inside a chunk count towards its size;
 #                        5: headings no OPath carries are part of the text
-_CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯]")
 _SENTENCE_END = re.compile(r"(?<=[。！？!?])|(?<=\.)\s+|\n")
 _MAX_HEADING_CHARS = 80
 _WINDOW_OVERLAP_TOKENS = 32
 
 
-def estimate_tokens(text: str) -> int:
-    cjk = len(_CJK.findall(text))
-    return max(1, math.ceil(cjk / 1.5 + (len(text) - cjk) / 4))
+CHUNK_TOKENS_LOW = 50
+CHUNK_TOKENS_HIGH = 8000
+"""The range of each chunk size (`target_tokens`, `max_tokens`, `min_tokens`)."""
+
+
+class ChunkConfig(BaseModel):
+    """Chunking budget, counted in the embedding model's own tokenizer. The
+    `chunk` section of a kb's config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_tokens: int = Field(default=500, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
+    max_tokens: int = Field(default=768, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
+    min_tokens: int = Field(default=80, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
+    overlap: int = Field(default=0, ge=0)
+    max_opath_info_ratio: float = Field(default=0.5, ge=0, le=1)
+    """The most of `max_tokens` the embedded OPath (heading path) may take."""
+
+    @property
+    def max_embed_tokens(self) -> int:
+        """The longest text embedded: a full chunk and its OPath."""
+        return self.max_tokens + int(self.max_opath_info_ratio * self.max_tokens)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> ChunkConfig:
+        if self.max_tokens < self.target_tokens:
+            raise ValueError(f"chunk.max_tokens {self.max_tokens} cannot be less than "
+                             f"chunk.target_tokens {self.target_tokens}")
+        if self.min_tokens > self.target_tokens:
+            raise ValueError(f"chunk.min_tokens {self.min_tokens} cannot be greater than "
+                             f"chunk.target_tokens {self.target_tokens}")
+        if self.overlap >= self.min_tokens:
+            raise ValueError("chunk.overlap must be smaller than chunk.min_tokens")
+        return self
 
 
 @dataclass

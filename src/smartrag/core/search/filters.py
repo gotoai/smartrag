@@ -1,4 +1,7 @@
-"""Filters on attributes (`smartrag.core.kb.attributes`).
+"""What a search is limited to: its filters.
+
+`filter_sql` covers source, file type, path and date. The rest is about attributes
+(`smartrag.core.kb.attributes`).
 
 Every attribute key is filterable: the schema's type decides what a filter can say, and a
 key the schema does not declare is a string. Strings and booleans take one value or a list; numbers and dates also take
@@ -18,13 +21,14 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from smartrag.core.errors import InvalidRequest
 from smartrag.core.kb.attributes import ROLES, is_date, normalize_path
 from smartrag.core.kb.home import Home
-from smartrag.core.search.common import open_kb
-from smartrag.core.search.models import AttributeCondition, AttributeRange, Scalar
+from smartrag.core.search.models import AttributeCondition, AttributeRange, Scalar, SearchFilter
+from smartrag.core.search.open_kb import open_kb
 from smartrag.core.util.indexdb import SqliteIndex
 
 MAX_VALUES = 1000
@@ -35,6 +39,43 @@ list. A list reaches SQLite as one JSON array, not one parameter per value."""
 MAX_LISTED_VALUES = 50
 """`describe_sources` lists a key's values when it has at most this many: the 33 TSE
 industries fit, the 4,169 securities codes do not."""
+
+
+_INT64 = 2**63 - 1
+
+
+def _ns(moment: datetime) -> int:
+    """Nanoseconds, clamped to SQLite's integer range: past the year 2262 they would not
+    fit, and a far-off date such as 9999-12-31 still means "no limit on this side"."""
+    return max(-_INT64, min(_INT64, int(moment.astimezone().timestamp() * 1_000_000_000)))
+
+
+def filter_sql(filters: SearchFilter) -> tuple[str, list[object]]:
+    """A WHERE clause over `documents d` (and the chunks joined to it)."""
+    clauses = ["d.status = 'ok'"]
+    args: list[object] = []
+    if filters.source:
+        clauses.append(f"d.source_id IN ({','.join('?' * len(filters.source))})")
+        args += filters.source
+    if filters.file_type:
+        types = [t.lower().lstrip(".") for t in filters.file_type]
+        clauses.append(f"d.file_type IN ({','.join('?' * len(types))})")
+        args += types
+    if filters.path_prefix:
+        prefix = filters.path_prefix.lstrip("/")
+        escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.append("d.path LIKE ? ESCAPE '\\'")
+        args.append(escaped + "%")
+    if filters.modified_after:
+        clauses.append("d.modified_ns >= ?")
+        args.append(_ns(filters.modified_after))
+    if filters.modified_before:
+        clauses.append("d.modified_ns < ?")
+        args.append(_ns(filters.modified_before))
+    return " AND ".join(clauses), args
+
+
+# --- attributes ---------------------------------------------------------------------
 
 
 @dataclass

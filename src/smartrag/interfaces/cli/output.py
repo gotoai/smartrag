@@ -22,7 +22,7 @@ import typer
 from pydantic import BaseModel
 
 from smartrag.core.errors import InvalidRequest, SmartRAGError
-from smartrag.core.kb import Home
+from smartrag.core.operations import Home
 
 M = TypeVar("M", bound=BaseModel)
 

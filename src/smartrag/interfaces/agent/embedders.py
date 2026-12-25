@@ -23,8 +23,8 @@ import time
 from collections.abc import Callable, Sequence
 
 from smartrag.core.errors import ConfigError, EmbedderUnavailable
-from smartrag.core.kb.config import EmbeddingConfig
 from smartrag.core.util.embedding.api import Embedder, Side, open_embedder
+from smartrag.core.util.embedding.settings import EmbeddingConfig
 
 QUERY_TIMEOUT = 10.0
 QUERY_ATTEMPTS = 2

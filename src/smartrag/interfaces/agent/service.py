@@ -22,9 +22,16 @@ from pydantic import ValidationError
 
 from smartrag.core.errors import InvalidRequest
 from smartrag.core.kb.config import AgentConfig
-from smartrag.core.kb.home import Home
-from smartrag.core.search import KbCitation, SearchFilter, read_chunk, search_kb
-from smartrag.core.search.models import AttributeCondition, CompactHit, SearchHit
+from smartrag.core.operations import (
+    AttributeCondition,
+    CompactHit,
+    Home,
+    KbCitation,
+    SearchFilter,
+    SearchHit,
+    read_chunk,
+    search_kb,
+)
 from smartrag.interfaces.agent.catalog import AgentCatalog
 from smartrag.interfaces.agent.embedders import QueryEmbedders
 from smartrag.interfaces.agent.models import (

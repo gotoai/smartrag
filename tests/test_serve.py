@@ -14,7 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from smartrag.api.context import ON_BEHALF_OF_HEADER
-from smartrag.core.kb import Home
+from smartrag.core.operations import Home
 from smartrag.interfaces.cli.main import app
 
 runner = CliRunner()

@@ -10,10 +10,10 @@ from http.server import ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 
-from smartrag.core.kb import Home, add_source
 from smartrag.core.kb.lock import kb_lock
 from smartrag.core.kb.models import EndpointSettings
 from smartrag.core.kb.runs import list_runs, record_failure
+from smartrag.core.operations import Home, add_source
 from smartrag.interfaces.console import create_console_app
 from smartrag.interfaces.console.app import _duration, _jst, _run_row
 from tests.test_parallel_embedding import _Endpoint

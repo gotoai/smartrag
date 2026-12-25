@@ -9,9 +9,8 @@ from typer.testing import CliRunner
 
 from smartrag.core.errors import InvalidRequest
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import add_source
-from smartrag.core.search import SearchFilter, search_kb
-from smartrag.core.search.attributes import MAX_VALUES
+from smartrag.core.operations import SearchFilter, add_source, search_kb
+from smartrag.core.search.filters import MAX_VALUES
 from smartrag.interfaces.agent import AgentService, QueryEmbedders
 from tests.test_attributes import publish
 from tests.test_search_read import CharEmbedder

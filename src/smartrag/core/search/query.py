@@ -30,13 +30,15 @@ import numpy as np
 
 from smartrag.core.errors import ConfigError, EmbedderUnavailable, InvalidRequest
 from smartrag.core.kb.home import Home
-from smartrag.core.search.attributes import (
+from smartrag.core.search.cursors import binding as request_binding
+from smartrag.core.search.cursors import decode_cursor, encode_cursor
+from smartrag.core.search.filters import (
     Partitioning,
     documents_clause,
+    filter_sql,
     matching_documents,
     partitioning,
 )
-from smartrag.core.search.common import OpenKb, decode_cursor, encode_cursor, filter_sql, open_kb
 from smartrag.core.search.models import (
     CompactHit,
     GroupBy,
@@ -49,10 +51,11 @@ from smartrag.core.search.models import (
     SearchMode,
     SideRanks,
 )
-from smartrag.core.search.vectors import QueryVectorCache, load_vectors
+from smartrag.core.search.open_kb import OpenKb, open_kb
+from smartrag.core.search.query_vectors import QueryVectorCache
 from smartrag.core.util.embedding.api import Embedder, open_embedder, resolve
 from smartrag.core.util.indexdb import fts_query
-from smartrag.paging import binding as request_binding
+from smartrag.core.util.indexdb.vectors import load_vectors
 
 DEPTH_CAP = 200
 PARTITION_DEPTH_CAP = 10_000

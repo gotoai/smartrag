@@ -10,8 +10,7 @@ from typer.testing import CliRunner
 from smartrag.core.errors import ConfigError, CursorExpired, EmbedderUnavailable, InvalidRequest
 from smartrag.core.indexing.reindex import reindex
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import Home, add_source
-from smartrag.core.search import search_kb
+from smartrag.core.operations import Home, add_source, search_kb
 from smartrag.core.util.indexdb import SqliteIndex
 
 
@@ -293,7 +292,7 @@ class _Signed(Embedder):
 def test_a_rebuilt_index_is_not_served_the_old_vector_cache(home, synced):
     import numpy as np
 
-    from smartrag.core.search.vectors import load_vectors
+    from smartrag.core.util.indexdb.vectors import load_vectors
 
     kb = home.project_dir / "legal"
     space = home.status("legal").embedding.vector_space
@@ -317,7 +316,7 @@ def test_a_rebuilt_index_is_not_served_the_old_vector_cache(home, synced):
 
 
 def test_a_sync_keeps_the_vector_cache_of_unchanged_partitions(home, synced):
-    from smartrag.core.search.vectors import load_vectors
+    from smartrag.core.util.indexdb.vectors import load_vectors
 
     kb = home.project_dir / "legal"
     space = home.status("legal").embedding.vector_space

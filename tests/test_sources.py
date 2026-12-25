@@ -8,8 +8,8 @@ import pytest
 
 from smartrag.core.errors import Conflict, InvalidRequest, NotFound
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import Home, add_source, list_sources, remove_source, update_source
 from smartrag.core.kb import sources as src
+from smartrag.core.operations import Home, add_source, list_sources, remove_source, update_source
 from smartrag.core.util.storage import Dialect, Setting, SourceUnavailable, api, register
 from tests.test_search_read import CharEmbedder
 

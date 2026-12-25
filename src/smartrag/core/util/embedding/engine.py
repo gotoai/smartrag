@@ -2,7 +2,7 @@
 
 resolve (done before) → mark → batch → send → read back. Batches respect the provider's
 inputs per request and the model's tokens per request; token counts are Smart RAG's
-estimates (`chunking.estimate_tokens`), so the token limit keeps a margin.
+estimates (`smartrag.core.util.tokens`), so the token limit keeps a margin.
 
 With `adaptive` (sync's `--adapt-to-rate-limit`), rate limits are waited out rather than
 failing (`transport`), and a batch refused for a full minute is split in halves; later
@@ -19,12 +19,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from smartrag.core.errors import ConfigError, EmbedderUnavailable
-from smartrag.core.kb.config import resolve_optional_ref, resolve_refs
-from smartrag.core.util.chunking import estimate_tokens
 from smartrag.core.util.embedding.marking import Side, mark
 from smartrag.core.util.embedding.resolve import EmbeddingSpec
 from smartrag.core.util.embedding.transport import OnWait, SplitRequest, Transport
 from smartrag.core.util.embedding.wire import WIRES
+from smartrag.core.util.refs import resolve_optional_ref, resolve_refs
+from smartrag.core.util.tokens import estimate_tokens
 
 TOKEN_MARGIN = 0.8
 """The share of a request's token limit a batch fills, since counts are estimates."""

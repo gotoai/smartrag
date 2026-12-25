@@ -12,10 +12,9 @@ from typer.testing import CliRunner
 from smartrag.core.errors import ConfigError
 from smartrag.core.indexing.reindex import reindex
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import add_source, remove_source
 from smartrag.core.kb.attributes import MAX_DESCRIPTION, MAX_VALUE_CHARS
 from smartrag.core.kb.sources import builtin_excluded
-from smartrag.core.search import SearchFilter, read_chunk, search_kb
+from smartrag.core.operations import SearchFilter, add_source, read_chunk, remove_source, search_kb
 from smartrag.core.util.indexdb import SqliteIndex
 from smartrag.interfaces.agent import AgentService, QueryEmbedders
 from tests.test_search_read import CharEmbedder

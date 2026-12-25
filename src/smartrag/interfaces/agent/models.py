@@ -17,7 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from smartrag.core.search.models import SideRanks
+from smartrag.core.operations import SideRanks
 
 ReadScope = Literal["chunk", "neighbors", "section", "document"]
 AgentSearchMode = Literal["hybrid", "keyword"]

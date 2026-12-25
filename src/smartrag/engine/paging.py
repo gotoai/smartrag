@@ -9,18 +9,11 @@ returning a silently wrong page. Clients must treat cursors as opaque.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
-from typing import Any
 
 from smartrag.core.errors import InvalidRequest
-from smartrag.models import SearchRequest
-
-
-def binding(*parts: Any) -> str:
-    """Short, stable hash of the parts that define a result list."""
-    raw = json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.sha256(raw.encode()).hexdigest()[:12]
+from smartrag.core.search.cursors import binding
+from smartrag.engine.models import SearchRequest
 
 
 def search_binding(request: SearchRequest) -> str:

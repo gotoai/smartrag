@@ -19,7 +19,7 @@ from datetime import datetime
 
 from smartrag.core.errors import ChunkSuperseded, NotFound
 from smartrag.engine.base import RequestContext
-from smartrag.models import (
+from smartrag.engine.models import (
     CheckResult,
     ChunkView,
     Citation,
@@ -38,7 +38,7 @@ from smartrag.models import (
     SourceInfo,
     SourcesResponse,
 )
-from smartrag.paging import binding, decode_cursor, encode_cursor, search_binding
+from smartrag.engine.paging import binding, decode_cursor, encode_cursor, search_binding
 
 _CHUNK_ID_RE = re.compile(r"^(d_[0-9a-f]+):v(\d+):c(\d+)$")
 

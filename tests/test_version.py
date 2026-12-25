@@ -12,9 +12,14 @@ from smartrag.__about__ import __version__
 from smartrag.core.errors import InvalidRequest, VersionMismatch
 from smartrag.core.indexing.reindex import reindex
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import list_sources, remove_source, update_source
 from smartrag.core.kb.sources import test_source as try_source
-from smartrag.core.search import read_chunk, search_kb
+from smartrag.core.operations import (
+    list_sources,
+    read_chunk,
+    remove_source,
+    search_kb,
+    update_source,
+)
 from smartrag.core.search.describe import describe_kb
 from smartrag.core.util.indexdb import SqliteIndex
 from smartrag.interfaces.agent import AgentService, QueryEmbedders

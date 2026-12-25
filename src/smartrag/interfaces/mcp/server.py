@@ -25,8 +25,7 @@ from pydantic import BaseModel, Field
 
 from smartrag.__about__ import __version__
 from smartrag.core.errors import SmartRAGError
-from smartrag.core.kb.home import Home
-from smartrag.core.search.models import AttributeCondition
+from smartrag.core.operations import AttributeCondition, Home
 from smartrag.interfaces.agent import AgentService, QueryEmbedders, agent_error
 from smartrag.interfaces.agent.models import (
     AgentKb,

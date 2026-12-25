@@ -34,8 +34,8 @@ from types import FrameType
 from typing import Any, Literal
 
 from smartrag.core.errors import KbLocked
-from smartrag.core.kb import Home
 from smartrag.core.kb.lock import read_lock
+from smartrag.core.operations import Home
 
 Kind = Literal["new", "rebuild", "update"]
 _POLL = 0.5
@@ -220,9 +220,8 @@ class Jobs:
 def run_task(home_root: str, project: int, kb_id: str, kind: Kind, events: Any, stop: Any,
              pause: Any) -> None:
     from smartrag.core.errors import SmartRAGError
-    from smartrag.core.indexing.reindex import reindex
-    from smartrag.core.indexing.sync import sync_kb
     from smartrag.core.kb.runs import record_failure
+    from smartrag.core.operations import reindex, sync_kb
 
     signal.signal(signal.SIGINT, _interrupt_once())
     parent = multiprocessing.parent_process()

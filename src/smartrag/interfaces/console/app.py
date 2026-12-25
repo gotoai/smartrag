@@ -21,7 +21,6 @@ from starlette.concurrency import run_in_threadpool
 
 from smartrag.__about__ import __version__
 from smartrag.core.errors import InvalidRequest, NotFound, SmartRAGError
-from smartrag.core.kb import Home, add_source, list_sources, remove_source, update_source
 from smartrag.core.kb.attributes import (
     CLASHING,
     ESCAPE,
@@ -30,20 +29,24 @@ from smartrag.core.kb.attributes import (
     attributes_dir,
     read_schema,
 )
-from smartrag.core.kb.config import (
-    CHUNK_TOKENS_HIGH,
-    CHUNK_TOKENS_LOW,
-    DEFAULT_MODEL,
-    DEFAULT_PROVIDER,
-    MAX_DESCRIPTION,
-    ChunkConfig,
-    EmbeddingConfig,
-)
+from smartrag.core.kb.config import DEFAULT_MODEL, DEFAULT_PROVIDER, MAX_DESCRIPTION
 from smartrag.core.kb.filetypes import ALL_TYPES, FILE_TYPES, OTHER_TEXT, type_patterns, types_of
 from smartrag.core.kb.lock import read_lock
-from smartrag.core.kb.models import ChunkSettings, EndpointSettings
-from smartrag.core.kb.runs import RunRow, list_runs
-from smartrag.core.util.embedding.catalog import CUSTOM, provider_list
+from smartrag.core.operations import (
+    ChunkSettings,
+    EndpointSettings,
+    Home,
+    RunRow,
+    add_source,
+    list_runs,
+    list_sources,
+    provider_list,
+    remove_source,
+    update_source,
+)
+from smartrag.core.util.chunking import CHUNK_TOKENS_HIGH, CHUNK_TOKENS_LOW, ChunkConfig
+from smartrag.core.util.embedding.catalog import CUSTOM
+from smartrag.core.util.embedding.settings import EmbeddingConfig
 from smartrag.interfaces.console.folders import browse
 from smartrag.interfaces.console.jobs import Jobs, Kind
 from smartrag.interfaces.console.security import (

@@ -37,8 +37,8 @@ def agent_home(tmp_path):
     import sqlite3
 
     from smartrag.core.indexing.sync import sync_kb
-    from smartrag.core.kb import Home, add_source
     from smartrag.core.kb.models import EndpointSettings
+    from smartrag.core.operations import Home, add_source
     from tests.test_search_read import CharEmbedder
 
     home = Home(tmp_path / "home")

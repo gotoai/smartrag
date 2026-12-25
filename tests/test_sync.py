@@ -13,8 +13,7 @@ from typer.testing import CliRunner
 
 from smartrag.core.errors import ConfigError, EmbedderUnavailable
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import Home, add_source, remove_source, update_source
-from smartrag.core.search import search_kb
+from smartrag.core.operations import Home, add_source, remove_source, search_kb, update_source
 from smartrag.core.util.indexdb import SqliteIndex
 from smartrag.core.util.storage.local import LocalFolder
 
@@ -550,12 +549,12 @@ def test_cli_dry_run_json_lines_and_exit_codes(home, docs, monkeypatch):
 
 
 def test_an_index_of_another_pipeline_version_hash_is_not_added_to(home, docs, monkeypatch):
-    import smartrag.core.indexing.sync as sync_module
+    from smartrag.core.kb import pipeline
 
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
     (docs / "new.md").write_text("# New\n\n追加の文書。\n", encoding="utf-8")
-    monkeypatch.setattr(sync_module, "EXTRACTOR_VERSION", "another")
+    monkeypatch.setattr(pipeline, "EXTRACTOR_VERSION", "another")
     with pytest.raises(ConfigError, match="pipeline version hash"):
         sync_kb(home, "legal", embedder=FakeEmbedder())
     assert len(_rows(home)) == 3
@@ -568,7 +567,7 @@ def test_the_gate_pauses_between_documents_and_is_not_work(tmp_path):
     import time as _time
 
     from smartrag.core.indexing.sync import sync_kb
-    from smartrag.core.kb import Home, add_source
+    from smartrag.core.operations import Home, add_source
     from tests.test_search_read import CharEmbedder
 
     home = Home(tmp_path / "home")
@@ -590,7 +589,7 @@ def test_the_gate_pauses_between_documents_and_is_not_work(tmp_path):
 def test_embedding_parallelism_comes_from_option_variable_then_config(tmp_path, monkeypatch):
     from smartrag.core.errors import InvalidRequest
     from smartrag.core.indexing.sync import embedding_parallelism_setting, sync_kb
-    from smartrag.core.kb import Home, add_source
+    from smartrag.core.operations import Home, add_source
 
     home = Home(tmp_path / "home")
     docs = tmp_path / "docs"
@@ -649,8 +648,8 @@ def test_embedding_parallelism_is_at_most_four_everywhere(tmp_path):
 
     from smartrag.core.errors import InvalidRequest
     from smartrag.core.indexing.sync import sync_kb
-    from smartrag.core.kb import Home
-    from smartrag.core.kb.config import MAX_EMBEDDING_PARALLELISM
+    from smartrag.core.operations import Home
+    from smartrag.core.util.embedding.settings import MAX_EMBEDDING_PARALLELISM
     from smartrag.interfaces.cli.main import app
 
     assert MAX_EMBEDDING_PARALLELISM == 4

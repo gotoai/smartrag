@@ -18,8 +18,7 @@ from smartrag.core.errors import (
     NotFound,
 )
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import Home, add_source
-from smartrag.core.search import SearchFilter, read_chunk, search_kb
+from smartrag.core.operations import Home, SearchFilter, add_source, read_chunk, search_kb
 
 ALPHABET = "相続税評価更正処分電子申告義務消費年休規程賃金"
 

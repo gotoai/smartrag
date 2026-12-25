@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from smartrag.models import (
+from smartrag.engine.models import (
     DocumentResponse,
     FeedbackRequest,
     ReadinessResponse,

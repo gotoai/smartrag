@@ -16,7 +16,7 @@ from smartrag.core.errors import ConfigError
 from smartrag.core.util.embedding.catalog import CUSTOM, Dialect, Marking, catalog
 
 if TYPE_CHECKING:
-    from smartrag.core.kb.config import EmbeddingConfig
+    from smartrag.core.util.embedding.settings import EmbeddingConfig
 
 _CUSTOM_ONLY = ("model_canonical_name", "model_embedding_compatibility_id",
                 "max_input_tokens", "dialect", "prefix")

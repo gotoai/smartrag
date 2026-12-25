@@ -10,10 +10,16 @@ import pytest
 from smartrag.core.errors import InvalidRequest
 from smartrag.core.indexing.reindex import reindex
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import Home, add_source, remove_source, update_source
 from smartrag.core.kb.sources import test_source as try_source
 from smartrag.core.kb.tree import FolderTree
-from smartrag.core.search import read_chunk, search_kb
+from smartrag.core.operations import (
+    Home,
+    add_source,
+    read_chunk,
+    remove_source,
+    search_kb,
+    update_source,
+)
 from smartrag.core.search.models import SearchFilter
 from smartrag.core.util.storage import api, register
 from tests.native_drive import ROOT, Drive, dialect

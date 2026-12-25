@@ -1,6 +1,6 @@
 """What `kb search` and `kb read` return.
 
-These follow the Web API's search contract (`smartrag.models`) and add what a kb-aware
+These follow the Web API's search contract (`smartrag.engine.models`) and add what a kb-aware
 search needs: the kb, the search mode that actually ran, why it fell back if it did, each
 result's per-side ranks and freshness, and page ranges and cell locations in citations.
 When `serve` is rebuilt for kbs, it returns these same models.

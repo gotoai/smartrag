@@ -10,8 +10,7 @@ from typer.testing import CliRunner
 
 from smartrag.core.errors import InvalidRequest
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import Home, add_source
-from smartrag.core.search import SearchFilter, search_kb
+from smartrag.core.operations import Home, SearchFilter, add_source, search_kb
 from smartrag.core.search.models import CompactHit, SearchHit
 from smartrag.interfaces.agent import AgentService, QueryEmbedders
 from tests.test_attributes import publish

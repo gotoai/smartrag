@@ -10,8 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from smartrag.__about__ import __version__
-from smartrag.core.kb import Home
 from smartrag.core.kb.lock import LOCK_FILE
+from smartrag.core.operations import Home
 from smartrag.interfaces.console import create_console_app
 from smartrag.interfaces.console.security import cookie_name, host_name
 
@@ -810,7 +810,7 @@ def test_sources_on_the_new_kb_page_and_a_remote_kb(signed_in, home):
 
 
 def test_patterns_given_by_hand_are_listed_as_they_are(signed_in, home, folders):
-    from smartrag.core.kb import add_source
+    from smartrag.core.operations import add_source
 
     add_source(home, "legal", "raw", str(folders), exclude=["**/tmp/**"])
     assert "除く: **/tmp/**" in _sources_section(signed_in.get("/kbs/legal").text)

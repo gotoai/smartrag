@@ -2,7 +2,7 @@
 
     smartrag run [--home DIR] [--format text|json] <subject> <verb> --kb ID [options]
 
-Every verb maps to one function of the core library (`smartrag.core.kb`); this module only
+Every verb maps to one of `smartrag.core.operations`; this module only
 parses options and renders the result. `--kb` is required wherever a command acts on a
 kb, with no default even when only one exists.
 """
@@ -22,54 +22,46 @@ from typing import Any
 import typer
 
 from smartrag.core.errors import NotFound, SmartRAGError
-from smartrag.core.indexing.reindex import reindex
-from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb import (
-    Home,
-    add_source,
-    list_sources,
-    remove_source,
-    resolve_home,
-    test_source,
-    update_source,
-)
-from smartrag.core.kb.config import (
-    CHUNK_TOKENS_HIGH,
-    CHUNK_TOKENS_LOW,
-    CONFIG_FILE,
-    DEFAULT_MODEL,
-    DEFAULT_PROVIDER,
-    ENV_REF,
-    MAX_EMBEDDING_PARALLELISM,
-)
+from smartrag.core.kb.config import CONFIG_FILE, DEFAULT_MODEL, DEFAULT_PROVIDER
 from smartrag.core.kb.connect import location_text
-from smartrag.core.kb.models import (
+from smartrag.core.kb.sources import storage_settings
+from smartrag.core.operations import (
     ChunkSettings,
+    CompactHit,
     EndpointSettings,
+    Home,
     KbCreated,
     KbList,
+    KbReadResponse,
     KbRemoved,
+    KbSearchResponse,
     KbStatus,
     KbUpdated,
     KbVerified,
+    ProviderList,
+    SearchFilter,
     SourceAdded,
     SourceList,
     SourceRemoved,
     SourceTestReport,
     SourceUpdated,
     SyncReport,
-)
-from smartrag.core.kb.sources import storage_settings
-from smartrag.core.search import (
-    KbReadResponse,
-    KbSearchResponse,
-    SearchFilter,
+    add_source,
+    list_sources,
+    provider_list,
     read_chunk,
+    reindex,
+    remove_source,
+    resolve_home,
     search_kb,
+    sync_kb,
+    test_source,
+    update_source,
 )
-from smartrag.core.search.attributes import attr_options
-from smartrag.core.search.models import CompactHit
-from smartrag.core.util.embedding.catalog import ProviderList, provider_list
+from smartrag.core.search.filters import attr_options
+from smartrag.core.util.chunking import CHUNK_TOKENS_HIGH, CHUNK_TOKENS_LOW
+from smartrag.core.util.embedding.settings import MAX_EMBEDDING_PARALLELISM
+from smartrag.core.util.refs import ENV_REF
 from smartrag.core.util.storage import dialect_names, get_dialect
 from smartrag.interfaces.cli.envoption import load_env_option
 from smartrag.interfaces.cli.output import (
@@ -287,7 +279,7 @@ def kb_describe(ctx: typer.Context,
                 kb: str = typer.Option(..., "--kb", help="The kb's id.")) -> None:
     """Show what a kb holds: its basics, and per source its documents and the attributes the
     last sync applied, with what each means. Makes no network calls."""
-    from smartrag.core.search.describe import describe_kb
+    from smartrag.core.operations import describe_kb
 
     state = _state(ctx)
     invoke(state, lambda: describe_kb(state.home, kb), _render_kb_described)
@@ -825,7 +817,7 @@ _LISTED_VALUES = 10
 
 
 def _render_kb_described(result: Any) -> str:
-    from smartrag.core.search.describe import KbDescribed
+    from smartrag.core.operations import KbDescribed
 
     assert isinstance(result, KbDescribed)
     s = result.status
@@ -869,7 +861,7 @@ def _render_kb_described(result: Any) -> str:
 
 
 def _index_line(index: object) -> str:
-    from smartrag.core.kb.models import IndexInfo
+    from smartrag.core.operations import IndexInfo
 
     if not isinstance(index, IndexInfo) or not index.exists:
         return "not built"

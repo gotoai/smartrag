@@ -10,7 +10,7 @@ import zipfile
 import pytest
 
 from smartrag.core.errors import Unsupported
-from smartrag.core.kb.config import ChunkConfig
+from smartrag.core.util.chunking import ChunkConfig
 from smartrag.core.util.extract.sniff import looks_binary
 from smartrag.core.util.extract.units import extract
 

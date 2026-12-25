@@ -100,12 +100,13 @@ from smartrag.core.kb.attributes import (
     normalize_path,
     sync_attributes,
 )
-from smartrag.core.kb.config import MAX_EMBEDDING_PARALLELISM, KbConfig, resolve_refs
+from smartrag.core.kb.config import KbConfig
 from smartrag.core.kb.connect import OPEN_ERRORS, connect, location_text, problem_text
 from smartrag.core.kb.home import INDEX_FILE, Home
 from smartrag.core.kb.limits import MAX_SIZE_ENV, MB, read_limits
 from smartrag.core.kb.lock import kb_lock
 from smartrag.core.kb.models import SourceSync, SyncIssue, SyncReport
+from smartrag.core.kb.pipeline import pipeline_version_hash
 from smartrag.core.kb.runs import free_report_path, record_run
 from smartrag.core.kb.sources import (
     SUPPORTED_EXTENSIONS,
@@ -116,8 +117,7 @@ from smartrag.core.kb.sources import (
     unsupported_type,
 )
 from smartrag.core.kb.tree import FolderTree, left_out
-from smartrag.core.search.vectors import refresh_after_write
-from smartrag.core.util.chunking import CHUNKER_VERSION, TOKEN_ESTIMATOR, Chunk, chunk_units
+from smartrag.core.util.chunking import Chunk, chunk_units
 from smartrag.core.util.embedding.api import (
     Embedder,
     EmbeddingSpec,
@@ -127,10 +127,11 @@ from smartrag.core.util.embedding.api import (
     resolve,
 )
 from smartrag.core.util.embedding.pool import EmbedPool
+from smartrag.core.util.embedding.settings import MAX_EMBEDDING_PARALLELISM
 from smartrag.core.util.extract.sniff import NEVER_TEXT, SNIFF_BYTES, looks_binary
 from smartrag.core.util.extract.tabular import ExtractError
-from smartrag.core.util.extract.units import EXTRACTOR_VERSION, Extracted, extract
-from smartrag.core.util.indexdb import LEXIFY_VERSION, SqliteIndex, lexify, version_mismatch
+from smartrag.core.util.extract.units import Extracted, extract
+from smartrag.core.util.indexdb import SqliteIndex, lexify, version_mismatch
 from smartrag.core.util.indexdb.store import (
     ChunkRow,
     DocumentRow,
@@ -139,6 +140,8 @@ from smartrag.core.util.indexdb.store import (
     fts_texts,
     unpack_vector,
 )
+from smartrag.core.util.indexdb.vectors import refresh_after_write
+from smartrag.core.util.refs import resolve_refs
 from smartrag.core.util.storage import (
     START_TOKEN,
     Connection,
@@ -203,16 +206,6 @@ def _copy(content: ObjectContent, path: Path, max_bytes: int) -> tuple[str | Non
             digest.update(block)
             file.write(block)
     return None, digest.hexdigest()
-
-
-def pipeline_version_hash(config: KbConfig) -> str:
-    """A hash of everything that shapes a document's chunks. An index is built with one
-    value of it. A check code, not a version: it has no order."""
-    assert config.chunk is not None
-    payload = {"extract": EXTRACTOR_VERSION, "tokens": TOKEN_ESTIMATOR,
-               "lexify": LEXIFY_VERSION, "chunker": CHUNKER_VERSION,
-               "chunk": config.chunk.model_dump()}
-    return _sha256(json.dumps(payload, sort_keys=True))[:12]
 
 
 def doc_id_for(source: str, object_key: str) -> str:

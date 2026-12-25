@@ -13,7 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from smartrag.__about__ import __version__
-from smartrag.models import ReadinessResponse, VersionResponse
+from smartrag.engine.models import ReadinessResponse, VersionResponse
 
 router = APIRouter()
 

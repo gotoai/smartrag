@@ -9,11 +9,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol
 
-from smartrag.core.kb.config import EmbeddingConfig
-from smartrag.core.util.chunking import estimate_tokens
 from smartrag.core.util.embedding.engine import HttpEmbedder, Tokens
 from smartrag.core.util.embedding.marking import Side
 from smartrag.core.util.embedding.resolve import EmbeddingSpec, VectorSpace, resolve
+from smartrag.core.util.embedding.settings import EmbeddingConfig
+from smartrag.core.util.tokens import estimate_tokens
 
 __all__ = ["Embedder", "EmbeddingSpec", "Side", "Tokens", "VectorSpace", "embed_counted",
            "open_embedder", "resolve"]

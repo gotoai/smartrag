@@ -9,9 +9,9 @@ import stat
 import pytest
 
 from smartrag.core.errors import ConfigError, Conflict, InvalidRequest, KbLocked, NotFound
-from smartrag.core.kb import Home, resolve_home
 from smartrag.core.kb.config import CONFIG_FILE, ConfigDocument, KbConfig, load_config
 from smartrag.core.kb.lock import LOCK_FILE, kb_lock, read_lock
+from smartrag.core.operations import Home, resolve_home
 
 
 @pytest.fixture
@@ -319,7 +319,7 @@ def test_set_needs_a_value_a_kb_and_the_lock(home):
 
 
 def test_remove_deletes_the_kb_but_never_source_files(home, tmp_path):
-    from smartrag.core.kb import add_source
+    from smartrag.core.operations import add_source
 
     originals = tmp_path / "docs"
     _write(originals / "a.txt", "keep me")
@@ -373,7 +373,7 @@ def test_live_lock_blocks(tmp_path):
 
 
 def test_commands_keep_hand_written_comments_and_formatting(home, tmp_path):
-    from smartrag.core.kb import add_source, remove_source
+    from smartrag.core.operations import add_source, remove_source
 
     docs = tmp_path / "docs"
     (docs / "sub").mkdir(parents=True)

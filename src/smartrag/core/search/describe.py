@@ -17,7 +17,7 @@ from smartrag.core.kb.attributes import FOLDER_NAME, attributes_dir
 from smartrag.core.kb.connect import local_root
 from smartrag.core.kb.home import INDEX_FILE, Home
 from smartrag.core.kb.models import KbStatus
-from smartrag.core.search.attributes import FilterableKey, key_values
+from smartrag.core.search.filters import FilterableKey, key_values
 from smartrag.core.search.models import Scalar
 from smartrag.core.util.indexdb import SqliteIndex
 

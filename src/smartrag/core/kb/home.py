@@ -34,12 +34,9 @@ from smartrag.core.kb.config import (
     CONFIG_FILE,
     DEFAULT_MODEL,
     DEFAULT_PROVIDER,
-    ENV_REF,
     ID_PATTERN,
     MAX_DESCRIPTION,
-    ChunkConfig,
     ConfigDocument,
-    EmbeddingConfig,
     KbConfig,
     RemoteConfig,
     check_description,
@@ -64,8 +61,11 @@ from smartrag.core.kb.models import (
     KbVerified,
     RemoteInfo,
 )
+from smartrag.core.util.chunking import ChunkConfig
 from smartrag.core.util.embedding.catalog import CUSTOM, catalog
 from smartrag.core.util.embedding.resolve import resolve
+from smartrag.core.util.embedding.settings import EmbeddingConfig
+from smartrag.core.util.refs import ENV_REF
 
 HOME_ENV = "SMARTRAG_HOME"
 DEFAULT_HOME = "~/.smartrag"

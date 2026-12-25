@@ -34,7 +34,10 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import LiteralScalarString
 
 from smartrag.core.errors import ConfigError
+from smartrag.core.util.chunking import ChunkConfig
 from smartrag.core.util.embedding.resolve import resolve
+from smartrag.core.util.embedding.settings import EmbeddingConfig
+from smartrag.core.util.refs import referenced, secret_ref
 from smartrag.core.util.storage import Dialect, check_patterns, get_dialect
 
 CONFIG_FILE = "config.yaml"
@@ -49,8 +52,6 @@ choose a kb by it, and the MCP server puts it in every session's instructions.""
 #: Lowercase only: a kb id is a directory name, and macOS and Windows file systems
 #: ignore case, so `Legal` and `legal` would be two ids for one directory.
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-ENV_REF = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
-_ENV_REF_ANYWHERE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 _HEADER = (
     "Smart RAG knowledge base. `smartrag run` edits this file in place and keeps comments.\n"
@@ -82,14 +83,6 @@ def check_description(text: str) -> str:
     return text
 
 
-def _secret_ref(value: str | None) -> str | None:
-    if value is not None and not ENV_REF.match(value):
-        raise ValueError(
-            "must be an environment variable reference such as ${OPENAI_API_KEY}, never "
-            "the secret itself")
-    return value
-
-
 def _is_loopback_host(host: str | None) -> bool:
     if host is None:
         return False
@@ -105,103 +98,6 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-MAX_EMBEDDING_PARALLELISM = 4
-"""The most embedding requests a run may keep in flight, whatever sets it: each is a worker
-process of its own (about 60 MB), and an embedding endpoint gains little from more."""
-
-
-class PrefixConfig(_Strict):
-    """A custom endpoint's query and document templates, each with `{text}`."""
-
-    query: str
-    document: str
-
-
-class EmbeddingConfig(_Strict):
-    """Where this kb's vectors come from: a provider and one of its
-    models from Smart RAG's catalog, plus this kb's own settings. Everything else (the
-    URL of a cloud provider, the dialect, the limits) comes from the catalog, so it is
-    never copied here. The index records the resulting vector space."""
-
-    provider_id: str
-    model_profile_id: str
-    """The model as the provider names it, sent as `model` in each request."""
-    base_url: str | None = None
-    """`gotoai` and `custom` only: the endpoint's base (`…/v1`) or its full
-    `…/v1/embeddings` URL. `gotoai` defaults to GotoAI's endpoint, `custom` to
-    `${SMARTRAG_EMBED_BASE_URL}`; every other provider's URL is fixed by the catalog."""
-    api_key: str | None = None
-    """A `${VAR}` reference. Defaults to the provider's usual variable, e.g.
-    `${OPENAI_API_KEY}`. Leave the variable unset or empty for an endpoint without
-    authentication: then no Authorization header is sent at all."""
-    dimensions: int | None = Field(default=None, ge=1)
-    """Shorter vectors, for a model that allows them. Required for `custom`."""
-    batch_size: int = Field(default=32, ge=1, le=2048)
-    """Texts per request, within the provider's per-request limit."""
-    parallelism: int = Field(default=1, ge=1, le=MAX_EMBEDDING_PARALLELISM)
-    """The most embedding requests `sync` keeps in flight at once, each in its own worker
-    process, at most `MAX_EMBEDDING_PARALLELISM`. 1 sends them one at a time, with no
-    worker processes. A remote endpoint, where each request waits for a network round
-    trip, indexes faster with more. `--embedding-parallelism` overrides it for one run."""
-
-    # --- `custom` only: what the catalog states for every other provider ------------
-    model_canonical_name: str | None = None
-    """The Hugging Face repo id of an open model; `@<vendor>/<model>` for a closed one."""
-    model_embedding_compatibility_id: str | None = None
-    """Defaults to `model_canonical_name`; set it when several models share vectors."""
-    max_input_tokens: int | None = Field(default=None, ge=1)
-    dialect: Literal["openai_plain", "openai_input_type", "openai_prefix"] | None = None
-    """How queries and documents are marked: not at all (the default), by
-    `input_type: query | document`, or by `prefix` templates."""
-    prefix: PrefixConfig | None = None
-
-    @field_validator("api_key")
-    @classmethod
-    def _api_key_is_ref(cls, value: str | None) -> str | None:
-        return _secret_ref(value)
-
-    @model_validator(mode="after")
-    def _in_catalog(self) -> EmbeddingConfig:
-        try:
-            resolve(self)
-        except ConfigError as exc:
-            raise ValueError(exc.message) from exc
-        return self
-
-
-CHUNK_TOKENS_LOW = 50
-CHUNK_TOKENS_HIGH = 8000
-"""The range of each chunk size (`target_tokens`, `max_tokens`, `min_tokens`)."""
-
-
-class ChunkConfig(_Strict):
-    """Chunking budget, counted in the embedding model's own tokenizer."""
-
-    target_tokens: int = Field(default=500, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
-    max_tokens: int = Field(default=768, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
-    min_tokens: int = Field(default=80, ge=CHUNK_TOKENS_LOW, le=CHUNK_TOKENS_HIGH)
-    overlap: int = Field(default=0, ge=0)
-    max_opath_info_ratio: float = Field(default=0.5, ge=0, le=1)
-    """The most of `max_tokens` the embedded OPath (heading path) may take."""
-
-    @property
-    def max_embed_tokens(self) -> int:
-        """The longest text embedded: a full chunk and its OPath."""
-        return self.max_tokens + int(self.max_opath_info_ratio * self.max_tokens)
-
-    @model_validator(mode="after")
-    def _ordered(self) -> ChunkConfig:
-        if self.max_tokens < self.target_tokens:
-            raise ValueError(f"chunk.max_tokens {self.max_tokens} cannot be less than "
-                             f"chunk.target_tokens {self.target_tokens}")
-        if self.min_tokens > self.target_tokens:
-            raise ValueError(f"chunk.min_tokens {self.min_tokens} cannot be greater than "
-                             f"chunk.target_tokens {self.target_tokens}")
-        if self.overlap >= self.min_tokens:
-            raise ValueError("chunk.overlap must be smaller than chunk.min_tokens")
-        return self
-
-
 def check_secret_refs(dialect: Dialect, location: dict[str, str],
                       credentials: dict[str, str]) -> None:
     """Raise `ValueError` unless every setting the dialect marks as secret is a `${VAR}`
@@ -211,7 +107,7 @@ def check_secret_refs(dialect: Dialect, location: dict[str, str],
         for setting in settings:
             if setting.secret and setting.name in values:
                 try:
-                    _secret_ref(values[setting.name])
+                    secret_ref(values[setting.name])
                 except ValueError as exc:
                     raise ValueError(f"{block}.{setting.name} {exc}") from exc
 
@@ -265,7 +161,7 @@ class RemoteConfig(_Strict):
     @field_validator("token")
     @classmethod
     def _token_is_ref(cls, value: str) -> str:
-        _secret_ref(value)
+        secret_ref(value)
         return value
 
     @field_validator("endpoint")
@@ -364,7 +260,7 @@ class KbConfig(_Strict):
             spec = resolve(self.embedding)
             values += [spec.base_url] + ([spec.api_key] if spec.api_key else [])
         for value in values:
-            for name in _ENV_REF_ANYWHERE.findall(value):
+            for name in referenced(value):
                 if name not in names:
                     names.append(name)
         return names
@@ -372,28 +268,6 @@ class KbConfig(_Strict):
     def missing_env(self, environ: dict[str, str] | None = None) -> list[str]:
         env = os.environ if environ is None else environ
         return [name for name in self.env_refs() if not env.get(name)]
-
-
-def resolve_refs(value: str, environ: dict[str, str] | None = None) -> str:
-    """`value` with every `${VAR}` replaced from the environment."""
-    env = os.environ if environ is None else environ
-    missing = [name for name in _ENV_REF_ANYWHERE.findall(value) if not env.get(name)]
-    if missing:
-        raise ConfigError(f"environment variable(s) not set: {', '.join(missing)}",
-                          {"missing": missing})
-    return _ENV_REF_ANYWHERE.sub(lambda m: env[m.group(1)], value)
-
-
-def resolve_optional_ref(value: str | None, environ: dict[str, str] | None = None) -> str | None:
-    """An optional secret such as `embedding.api_key`: None when the config names none, or
-    when a variable it refers to is unset, empty or only whitespace. The caller then sends
-    no credential at all, rather than an empty one, which some servers reject."""
-    if not value:
-        return None
-    env = os.environ if environ is None else environ
-    if any(not env.get(name, "").strip() for name in _ENV_REF_ANYWHERE.findall(value)):
-        return None
-    return resolve_refs(value, environ).strip() or None
 
 
 def _strings(value: Any) -> list[str]:

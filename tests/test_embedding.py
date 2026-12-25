@@ -10,13 +10,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from smartrag.core.errors import ConfigError, EmbedderUnavailable
-from smartrag.core.kb.config import EmbeddingConfig, KbConfig
-from smartrag.core.util.chunking import estimate_tokens
+from smartrag.core.kb.config import KbConfig
 from smartrag.core.util.embedding import transport
 from smartrag.core.util.embedding.api import embed_counted, open_embedder, resolve
 from smartrag.core.util.embedding.catalog import catalog, provider_list
 from smartrag.core.util.embedding.engine import HttpEmbedder, Tokens
+from smartrag.core.util.embedding.settings import EmbeddingConfig
 from smartrag.core.util.embedding.wire import CohereV2Wire, OpenAIWire
+from smartrag.core.util.tokens import estimate_tokens
 
 
 @pytest.fixture
