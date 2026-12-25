@@ -17,8 +17,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from smartrag.core.errors import ChunkSuperseded, NotFound
 from smartrag.engine.base import RequestContext
-from smartrag.errors import ChunkSuperseded, NotFound
 from smartrag.models import (
     CheckResult,
     ChunkView,

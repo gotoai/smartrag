@@ -14,8 +14,8 @@ import pytest
 from typer.testing import CliRunner
 
 from smartrag.api.context import ON_BEHALF_OF_HEADER
-from smartrag.cli.main import app
-from smartrag.kb import Home
+from smartrag.core.kb import Home
+from smartrag.interfaces.cli.main import app
 
 runner = CliRunner()
 
@@ -100,7 +100,7 @@ def test_serve_fails_when_the_console_port_is_busy(clean_env, tmp_path):
 
 def _start(args, env):
     proc = subprocess.Popen(
-        [sys.executable, "-c", "from smartrag.cli.main import main; main()", "serve", *args],
+        [sys.executable, "-c", "from smartrag.interfaces.cli.main import main; main()", "serve", *args],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     lines = []
     deadline = time.monotonic() + 30

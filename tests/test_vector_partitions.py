@@ -7,13 +7,13 @@ import json
 import numpy as np
 import pytest
 
-from smartrag.index import SqliteIndex
-from smartrag.search import vectors
-from smartrag.search.vectors import (
+from smartrag.core.search import vectors
+from smartrag.core.search.vectors import (
     load_vectors,
     refresh_after_write,
     refresh_vectors,
 )
+from smartrag.core.util.indexdb import SqliteIndex
 
 SPACE = "test-space"
 DIM = 8

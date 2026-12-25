@@ -56,7 +56,7 @@ dev = [
 ]
 
 [project.scripts]
-smartrag = "smartrag.cli.main:main"
+smartrag = "smartrag.interfaces.cli.main:main"
 
 [tool.hatch.version]
 path = "src/smartrag/__about__.py"

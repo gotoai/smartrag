@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from smartrag.chunking import chunk_units, estimate_tokens, fit_opath
-from smartrag.extract.units import Unit, extract, heading_level
-from smartrag.kb.config import ChunkConfig
+from smartrag.core.kb.config import ChunkConfig
+from smartrag.core.util.chunking import chunk_units, estimate_tokens, fit_opath
+from smartrag.core.util.extract.units import Unit, extract, heading_level
 
 # --- headings ----------------------------------------------------------------------
 
@@ -106,7 +106,7 @@ def test_pdf_without_text_has_none(tmp_path):
 
 
 def test_broken_pdf_is_an_extract_error(tmp_path):
-    from smartrag.extract.tabular import ExtractError
+    from smartrag.core.util.extract.tabular import ExtractError
 
     path = tmp_path / "broken.pdf"
     path.write_bytes(b"%PDF-1.4 garbage")
@@ -303,7 +303,7 @@ def test_small_tail_merges_into_the_previous_chunk():
 
 
 def test_pdf_joins_wrapped_lines_but_not_items_or_sentences():
-    from smartrag.extract.pdf import _join_wrapped_lines
+    from smartrag.core.util.extract.pdf import _join_wrapped_lines
 
     units = [Unit("first part of a sentence that the", page=1), Unit("printer wrapped.", page=1),
              Unit("(1) an item", page=1), Unit("next line", page=2),
@@ -325,7 +325,7 @@ def test_pdf_reading_order_does_not_depend_on_memory_addresses():
     from pdfminer import layout
     from pdfminer.layout import LAParams, LTLayoutContainer, LTTextBoxHorizontal, LTTextGroup
 
-    from smartrag.extract.pdf import _deterministic_tie_breaks
+    from smartrag.core.util.extract.pdf import _deterministic_tie_breaks
 
     def group(fake_id):
         boxes = []

@@ -16,12 +16,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.errors import InvalidRequest
-from smartrag.index import SqliteIndex
-from smartrag.kb import Home, add_source
-from smartrag.kb.embed_pool import EmbedPool
-from smartrag.kb.models import EndpointSettings
-from smartrag.kb.sync import sync_kb
+from smartrag.core.errors import InvalidRequest
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import Home, add_source
+from smartrag.core.kb.models import EndpointSettings
+from smartrag.core.util.embedding.pool import EmbedPool
+from smartrag.core.util.indexdb import SqliteIndex
 
 
 def _vector(text: str) -> list[float]:
@@ -175,7 +175,7 @@ def test_parallel_sync_is_faster_against_a_slow_endpoint(tmp_path, endpoint, doc
 
 
 def test_the_command_line_overrides_the_config(tmp_path, endpoint, docs):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     home = Home(tmp_path / "home")
     _new_kb(home, "legal", docs, 3)
@@ -223,7 +223,7 @@ def test_a_failed_request_stops_the_sync_and_the_next_one_resumes(tmp_path, endp
 
 
 def test_parallel_sync_waits_out_rate_limits(tmp_path, endpoint, docs):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     home = Home(tmp_path / "home")
     _new_kb(home, "legal", docs, 3)
@@ -271,7 +271,7 @@ class _Sleeper:
 def test_workers_exit_when_the_main_process_is_killed(tmp_path):
     script = textwrap.dedent("""
         import os, sys, time
-        from smartrag.kb.embed_pool import EmbedPool
+        from smartrag.core.util.embedding.pool import EmbedPool
         from tests.test_parallel_embedding import _Sleeper
 
         if __name__ == "__main__":

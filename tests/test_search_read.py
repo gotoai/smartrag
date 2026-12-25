@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.errors import (
+from smartrag.core.errors import (
     ChunkSuperseded,
     ConfigError,
     CursorExpired,
@@ -17,9 +17,9 @@ from smartrag.errors import (
     InvalidRequest,
     NotFound,
 )
-from smartrag.kb import Home, add_source
-from smartrag.kb.sync import sync_kb
-from smartrag.search import SearchFilter, read_chunk, search_kb
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import Home, add_source
+from smartrag.core.search import SearchFilter, read_chunk, search_kb
 
 ALPHABET = "相続税評価更正処分電子申告義務消費年休規程賃金"
 
@@ -225,7 +225,7 @@ def test_read_errors(home, tmp_path):
 
 
 def test_cli_search_and_read(home):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     runner = CliRunner()
     base = ["run", "--home", str(home.root)]
@@ -261,7 +261,7 @@ def test_search_after_the_wal_files_are_gone(home):
 
 
 def test_reading_never_creates_or_changes_an_index(home, tmp_path):
-    from smartrag.index import SqliteIndex
+    from smartrag.core.util.indexdb import SqliteIndex
 
     missing = tmp_path / "nothing.db"
     with pytest.raises(sqlite3.OperationalError):

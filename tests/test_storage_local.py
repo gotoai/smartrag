@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from smartrag.storage import (
+from smartrag.core.util.storage import (
     LOCAL_FOLDER,
     AccessDenied,
     Dialect,

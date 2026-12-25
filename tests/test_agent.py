@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import pytest
 
-from smartrag.agent import (
+from smartrag.core.errors import (
+    ChunkSuperseded,
+    ConfigError,
+    CursorExpired,
+    InvalidRequest,
+    NotFound,
+)
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.interfaces.agent import (
     MAX_DESCRIPTION,
     AgentService,
     QueryEmbedders,
@@ -12,14 +20,6 @@ from smartrag.agent import (
     agent_error,
     safe_title,
 )
-from smartrag.errors import (
-    ChunkSuperseded,
-    ConfigError,
-    CursorExpired,
-    InvalidRequest,
-    NotFound,
-)
-from smartrag.kb.sync import sync_kb
 from tests.test_search_read import CharEmbedder
 
 

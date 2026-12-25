@@ -1,4 +1,4 @@
-"""The `kb sync` progress bar (smartrag.cli.progress)."""
+"""The `kb sync` progress bar (smartrag.interfaces.cli.progress)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import io
 
 import pytest
 
-from smartrag.cli.progress import ProgressBar, amount, clock, progress_lines, render
+from smartrag.interfaces.cli.progress import ProgressBar, amount, clock, progress_lines, render
 
 
 def test_render_matches_the_documented_line():
@@ -134,7 +134,7 @@ def test_no_plan_no_bar():
 
 
 def test_a_wait_names_its_cause(capsys):
-    from smartrag.cli.progress import progress_lines
+    from smartrag.interfaces.cli.progress import progress_lines
 
     progress_lines({"event": "wait", "seconds": 15.0, "kind": "storage"})
     progress_lines({"event": "wait", "seconds": 2.0, "kind": "rate_limited"})

@@ -9,10 +9,10 @@ import zipfile
 
 import pytest
 
-from smartrag.errors import Unsupported
-from smartrag.extract.sniff import looks_binary
-from smartrag.extract.units import extract
-from smartrag.kb.config import ChunkConfig
+from smartrag.core.errors import Unsupported
+from smartrag.core.kb.config import ChunkConfig
+from smartrag.core.util.extract.sniff import looks_binary
+from smartrag.core.util.extract.units import extract
 
 #: The table tests' sizes are set against these budgets, not the defaults.
 TABLE_CHUNKS = ChunkConfig(target_tokens=350, max_tokens=512)
@@ -147,7 +147,7 @@ def test_what_is_not_a_markdown_table(tmp_path, text):
 
 
 def test_a_long_markdown_table_keeps_its_header_on_every_chunk(tmp_path):
-    from smartrag.chunking import chunk_units
+    from smartrag.core.util.chunking import chunk_units
 
     rows = "".join(f"| 項目{i} | {i * 1000:,} | {i * 1100:,} |\n" for i in range(1, 121))
     path = tmp_path / "bs.md"
@@ -161,7 +161,7 @@ def test_a_long_markdown_table_keeps_its_header_on_every_chunk(tmp_path):
 
 
 def test_a_small_table_is_packed_whole_with_the_text_around_it(tmp_path):
-    from smartrag.chunking import chunk_units
+    from smartrag.core.util.chunking import chunk_units
 
     path = tmp_path / "note.md"
     path.write_text("## 注記\n\n（単位：百万円）\n\n| 区分 | 金額 |\n|---|---:|\n| 土地 | 100 |\n"
@@ -173,7 +173,7 @@ def test_a_small_table_is_packed_whole_with_the_text_around_it(tmp_path):
 
 
 def test_a_small_table_is_never_split_between_chunks(tmp_path):
-    from smartrag.chunking import chunk_units
+    from smartrag.core.util.chunking import chunk_units
 
     # About 300 tokens of prose, below the target, then a table of about 350: together
     # they pass max_tokens, so the table starts the next chunk, whole.
@@ -187,7 +187,7 @@ def test_a_small_table_is_never_split_between_chunks(tmp_path):
 
 
 def test_a_caption_line_travels_with_the_table_header(tmp_path):
-    from smartrag.chunking import chunk_units
+    from smartrag.core.util.chunking import chunk_units
 
     rows = "".join(f"| 項目{i} | {i:,} |\n" for i in range(200))
     path = tmp_path / "bs.md"
@@ -367,7 +367,7 @@ def test_rtf_document_code_page(tmp_path):
 
 
 def test_a_file_named_rtf_that_is_not_rtf_fails(tmp_path):
-    from smartrag.extract.tabular import ExtractError
+    from smartrag.core.util.extract.tabular import ExtractError
 
     path = tmp_path / "fake.rtf"
     path.write_text("plain words", encoding="utf-8")

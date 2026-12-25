@@ -7,15 +7,15 @@ import sqlite3
 
 import pytest
 
-from smartrag.errors import InvalidRequest
-from smartrag.kb import Home, add_source, remove_source, update_source
-from smartrag.kb.reindex import reindex
-from smartrag.kb.sources import test_source as try_source
-from smartrag.kb.sync import sync_kb
-from smartrag.kb.tree import FolderTree
-from smartrag.search import read_chunk, search_kb
-from smartrag.search.models import SearchFilter
-from smartrag.storage import api, register
+from smartrag.core.errors import InvalidRequest
+from smartrag.core.indexing.reindex import reindex
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import Home, add_source, remove_source, update_source
+from smartrag.core.kb.sources import test_source as try_source
+from smartrag.core.kb.tree import FolderTree
+from smartrag.core.search import read_chunk, search_kb
+from smartrag.core.search.models import SearchFilter
+from smartrag.core.util.storage import api, register
 from tests.native_drive import ROOT, Drive, dialect
 from tests.test_sync import FailsAfter, FakeEmbedder
 
@@ -358,7 +358,7 @@ def test_a_file_in_a_folder_never_reported_stops_the_source(home, drive):
 
 
 def _with_lost(listing, drive):
-    from smartrag.storage import Listing
+    from smartrag.core.util.storage import Listing
 
     def pages():
         yield from listing
@@ -378,7 +378,7 @@ def test_a_tree_with_a_loop_ends():
 @pytest.fixture
 def waits(monkeypatch):
     slept: list[float] = []
-    monkeypatch.setattr("smartrag.kb.sync.time.sleep", slept.append)
+    monkeypatch.setattr("smartrag.core.indexing.sync.time.sleep", slept.append)
     return slept
 
 

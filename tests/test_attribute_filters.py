@@ -7,12 +7,12 @@ import json
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.agent import AgentService, QueryEmbedders
-from smartrag.errors import InvalidRequest
-from smartrag.kb import add_source
-from smartrag.kb.sync import sync_kb
-from smartrag.search import SearchFilter, search_kb
-from smartrag.search.attributes import MAX_VALUES
+from smartrag.core.errors import InvalidRequest
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import add_source
+from smartrag.core.search import SearchFilter, search_kb
+from smartrag.core.search.attributes import MAX_VALUES
+from smartrag.interfaces.agent import AgentService, QueryEmbedders
 from tests.test_attributes import publish
 from tests.test_search_read import CharEmbedder
 
@@ -191,7 +191,7 @@ def test_describe_sources_lists_the_attribute_filters(home):
 async def test_mcp_search_takes_an_attributes_object(home):
     from mcp import Client
 
-    from smartrag.mcp import build_server
+    from smartrag.interfaces.mcp import build_server
 
     server = build_server(home, embedders=QueryEmbedders(lambda _config: CharEmbedder()))
     async with Client(server) as client:
@@ -211,7 +211,7 @@ async def test_mcp_search_takes_an_attributes_object(home):
 
 
 def test_cli_attr_options(home):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     runner = CliRunner()
     base = ["run", "--home", str(home.root), "--format", "json", "kb", "search", "--kb",

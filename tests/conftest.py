@@ -36,9 +36,9 @@ def agent_home(tmp_path):
     carry, to check that no path reaches an agent."""
     import sqlite3
 
-    from smartrag.kb import Home, add_source
-    from smartrag.kb.models import EndpointSettings
-    from smartrag.kb.sync import sync_kb
+    from smartrag.core.indexing.sync import sync_kb
+    from smartrag.core.kb import Home, add_source
+    from smartrag.core.kb.models import EndpointSettings
     from tests.test_search_read import CharEmbedder
 
     home = Home(tmp_path / "home")

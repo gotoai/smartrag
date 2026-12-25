@@ -7,12 +7,12 @@ import sqlite3
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.errors import ConfigError, CursorExpired, EmbedderUnavailable, InvalidRequest
-from smartrag.index import SqliteIndex
-from smartrag.kb import Home, add_source
-from smartrag.kb.reindex import reindex
-from smartrag.kb.sync import sync_kb
-from smartrag.search import search_kb
+from smartrag.core.errors import ConfigError, CursorExpired, EmbedderUnavailable, InvalidRequest
+from smartrag.core.indexing.reindex import reindex
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import Home, add_source
+from smartrag.core.search import search_kb
+from smartrag.core.util.indexdb import SqliteIndex
 
 
 class Embedder:
@@ -252,9 +252,9 @@ def test_a_dry_run_changes_nothing(home, synced):
 
 
 def test_cli(home, synced, monkeypatch):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
-    monkeypatch.setattr("smartrag.kb.sync.open_embedder", lambda *_a, **_k: Embedder())
+    monkeypatch.setattr("smartrag.core.indexing.sync.open_embedder", lambda *_a, **_k: Embedder())
     runner = CliRunner()
 
     def run(*options):
@@ -293,7 +293,7 @@ class _Signed(Embedder):
 def test_a_rebuilt_index_is_not_served_the_old_vector_cache(home, synced):
     import numpy as np
 
-    from smartrag.search.vectors import load_vectors
+    from smartrag.core.search.vectors import load_vectors
 
     kb = home.project_dir / "legal"
     space = home.status("legal").embedding.vector_space
@@ -317,7 +317,7 @@ def test_a_rebuilt_index_is_not_served_the_old_vector_cache(home, synced):
 
 
 def test_a_sync_keeps_the_vector_cache_of_unchanged_partitions(home, synced):
-    from smartrag.search.vectors import load_vectors
+    from smartrag.core.search.vectors import load_vectors
 
     kb = home.project_dir / "legal"
     space = home.status("legal").embedding.vector_space

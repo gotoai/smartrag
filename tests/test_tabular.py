@@ -8,9 +8,9 @@ import pytest
 from openpyxl import Workbook
 from openpyxl.worksheet.table import Table
 
-from smartrag.errors import Unsupported
-from smartrag.extract import convert_tabular, is_tabular
-from smartrag.extract.tabular import ExtractError, cell_text, column_letters, escape_cell
+from smartrag.core.errors import Unsupported
+from smartrag.core.util.extract import convert_tabular, is_tabular
+from smartrag.core.util.extract.tabular import ExtractError, cell_text, column_letters, escape_cell
 
 
 def _workbook(path, build):
@@ -238,7 +238,7 @@ def test_csv_row_limit(tmp_path):
 
 
 def test_command_line_preview(tmp_path, capsys):
-    from smartrag.extract.tabular import main
+    from smartrag.core.util.extract.tabular import main
 
     path = tmp_path / "a.csv"
     path.write_text("品名,数量\nボルト,3\n", encoding="utf-8")

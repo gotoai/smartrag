@@ -9,16 +9,16 @@ import pytest
 from typer.testing import CliRunner
 
 from smartrag.__about__ import __version__
-from smartrag.agent import AgentService, QueryEmbedders
-from smartrag.agent.errors import agent_error
-from smartrag.errors import InvalidRequest, VersionMismatch
-from smartrag.index import SqliteIndex
-from smartrag.kb import list_sources, remove_source, update_source
-from smartrag.kb.reindex import reindex
-from smartrag.kb.sources import test_source as try_source
-from smartrag.kb.sync import sync_kb
-from smartrag.search import read_chunk, search_kb
-from smartrag.search.describe import describe_kb
+from smartrag.core.errors import InvalidRequest, VersionMismatch
+from smartrag.core.indexing.reindex import reindex
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import list_sources, remove_source, update_source
+from smartrag.core.kb.sources import test_source as try_source
+from smartrag.core.search import read_chunk, search_kb
+from smartrag.core.search.describe import describe_kb
+from smartrag.core.util.indexdb import SqliteIndex
+from smartrag.interfaces.agent import AgentService, QueryEmbedders
+from smartrag.interfaces.agent.errors import agent_error
 from tests.test_search_read import CharEmbedder
 
 MAJOR, MINOR, PATCH = (int(part) for part in __version__.split("."))
@@ -138,7 +138,7 @@ def test_an_index_stopped_while_it_was_created_is_new(agent_home):
 
 
 def test_cli(agent_home):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     def run(*options):
         return CliRunner().invoke(app, ["run", "--home", str(agent_home.root), *options])

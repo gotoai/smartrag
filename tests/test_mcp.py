@@ -7,9 +7,9 @@ import sys
 
 from mcp import Client, StdioServerParameters
 
-from smartrag.agent import QueryEmbedders
-from smartrag.kb import Home
-from smartrag.mcp import build_server
+from smartrag.core.kb import Home
+from smartrag.interfaces.agent import QueryEmbedders
+from smartrag.interfaces.mcp import build_server
 from tests.test_search_read import CharEmbedder
 
 TOOLS = {"list_kbs", "describe_sources", "search", "read"}

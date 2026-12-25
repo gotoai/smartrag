@@ -8,7 +8,7 @@ from smartrag.__about__ import __version__
 from smartrag.api import ops, query
 from smartrag.api.errors import install_error_handlers
 from smartrag.engine.base import RetrievalEngine
-from smartrag.settings import Settings
+from smartrag.interfaces.cli.settings import Settings
 
 
 def create_app(engine: RetrievalEngine, settings: Settings | None = None) -> FastAPI:

@@ -13,7 +13,7 @@ import hashlib
 import json
 from typing import Any
 
-from smartrag.errors import InvalidRequest
+from smartrag.core.errors import InvalidRequest
 from smartrag.models import SearchRequest
 
 

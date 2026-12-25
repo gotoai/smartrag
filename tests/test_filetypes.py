@@ -4,10 +4,10 @@ import itertools
 
 import pytest
 
-from smartrag.errors import InvalidRequest
-from smartrag.extract.units import EXTRACTOR_EXTENSIONS
-from smartrag.kb.filetypes import ALL_TYPES, FILE_TYPES, OTHER_TEXT, type_patterns, types_of
-from smartrag.storage import Matcher
+from smartrag.core.errors import InvalidRequest
+from smartrag.core.kb.filetypes import ALL_TYPES, FILE_TYPES, OTHER_TEXT, type_patterns, types_of
+from smartrag.core.util.extract.units import EXTRACTOR_EXTENSIONS
+from smartrag.core.util.storage import Matcher
 
 
 def test_the_groups_cover_every_extractor():

@@ -9,15 +9,15 @@ import unicodedata
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.agent import AgentService, QueryEmbedders
-from smartrag.errors import ConfigError
-from smartrag.index import SqliteIndex
-from smartrag.kb import add_source, remove_source
-from smartrag.kb.attributes import MAX_DESCRIPTION, MAX_VALUE_CHARS
-from smartrag.kb.reindex import reindex
-from smartrag.kb.sources import builtin_excluded
-from smartrag.kb.sync import sync_kb
-from smartrag.search import SearchFilter, read_chunk, search_kb
+from smartrag.core.errors import ConfigError
+from smartrag.core.indexing.reindex import reindex
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import add_source, remove_source
+from smartrag.core.kb.attributes import MAX_DESCRIPTION, MAX_VALUE_CHARS
+from smartrag.core.kb.sources import builtin_excluded
+from smartrag.core.search import SearchFilter, read_chunk, search_kb
+from smartrag.core.util.indexdb import SqliteIndex
+from smartrag.interfaces.agent import AgentService, QueryEmbedders
 from tests.test_search_read import CharEmbedder
 
 LINK = "https://example.jp/cases/1"
@@ -384,7 +384,7 @@ def test_hidden_paths_hide_file_paths_but_not_links(agent_home, docs):
 
 
 def test_cli_sync_reports_the_attributes(agent_home, docs):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     publish(docs, [*ROWS, {"path": "tax/電子.md", "doc_id": "X", "court": {"a": 1}}], SCHEMA)
     runner = CliRunner()
@@ -400,8 +400,8 @@ def test_cli_sync_reports_the_attributes(agent_home, docs):
 
 
 def test_kb_describe_shows_each_source_and_its_attributes(agent_home, docs):
-    from smartrag.cli.main import app
-    from smartrag.search.describe import describe_kb
+    from smartrag.core.search.describe import describe_kb
+    from smartrag.interfaces.cli.main import app
 
     publish(docs, ROWS, SCHEMA)
     _sync(agent_home)

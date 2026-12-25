@@ -11,12 +11,12 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.errors import ConfigError, EmbedderUnavailable
-from smartrag.index import SqliteIndex
-from smartrag.kb import Home, add_source, remove_source, update_source
-from smartrag.kb.sync import sync_kb
-from smartrag.search import search_kb
-from smartrag.storage.local import LocalFolder
+from smartrag.core.errors import ConfigError, EmbedderUnavailable
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import Home, add_source, remove_source, update_source
+from smartrag.core.search import search_kb
+from smartrag.core.util.indexdb import SqliteIndex
+from smartrag.core.util.storage.local import LocalFolder
 
 
 class FakeEmbedder:
@@ -112,7 +112,7 @@ def test_a_document_is_stored_under_its_key_with_its_tag_and_hash(home, docs):
 
 
 def test_tokens_embedded_count_only_new_chunks(home, docs):
-    from smartrag.cli.run import _render_sync
+    from smartrag.interfaces.cli.run import _render_sync
 
     add_source(home, "legal", "docs", str(docs))
     events: list[dict] = []
@@ -184,8 +184,8 @@ def test_an_edited_document_is_embedded_again_in_full(home, docs):
 
 
 def test_a_file_that_failed_is_not_tried_again_until_it_changes(home, docs, reads, monkeypatch):
-    import smartrag.kb.sync as sync_module
-    from smartrag.extract.tabular import ExtractError
+    import smartrag.core.indexing.sync as sync_module
+    from smartrag.core.util.extract.tabular import ExtractError
 
     real = sync_module.extract
 
@@ -264,13 +264,13 @@ def test_an_unavailable_source_removes_nothing(home, docs, tmp_path):
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_an_unavailable_source_fails_the_run_and_the_others_are_synced(home, docs, tmp_path,
                                                                        monkeypatch, dry_run):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     (tmp_path / "gone").mkdir()
     add_source(home, "legal", "gone", str(tmp_path / "gone"))
     add_source(home, "legal", "docs", str(docs))
     (tmp_path / "gone").rmdir()
-    monkeypatch.setattr("smartrag.kb.sync.open_embedder", lambda *_a, **_k: FakeEmbedder())
+    monkeypatch.setattr("smartrag.core.indexing.sync.open_embedder", lambda *_a, **_k: FakeEmbedder())
     result = CliRunner().invoke(app, ["run", "--home", str(home.root), "kb", "sync", "--kb",
                                       "legal", *(["--dry-run"] if dry_run else [])])
     assert result.exit_code == 1 and "error: source 'gone': " in result.stdout
@@ -523,7 +523,7 @@ def test_identical_files_share_their_text_and_each_is_embedded(home, tmp_path):
 
 
 def test_keyword_search_over_the_index(home, docs):
-    from smartrag.index import fts_query
+    from smartrag.core.util.indexdb import fts_query
 
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
@@ -534,7 +534,7 @@ def test_keyword_search_over_the_index(home, docs):
 
 
 def test_cli_dry_run_json_lines_and_exit_codes(home, docs, monkeypatch):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     add_source(home, "legal", "docs", str(docs))
     result = CliRunner().invoke(app, ["run", "--home", str(home.root), "--format", "json",
@@ -550,7 +550,7 @@ def test_cli_dry_run_json_lines_and_exit_codes(home, docs, monkeypatch):
 
 
 def test_an_index_of_another_pipeline_version_hash_is_not_added_to(home, docs, monkeypatch):
-    import smartrag.kb.sync as sync_module
+    import smartrag.core.indexing.sync as sync_module
 
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
@@ -567,8 +567,8 @@ def test_an_index_of_another_pipeline_version_hash_is_not_added_to(home, docs, m
 def test_the_gate_pauses_between_documents_and_is_not_work(tmp_path):
     import time as _time
 
-    from smartrag.kb import Home, add_source
-    from smartrag.kb.sync import sync_kb
+    from smartrag.core.indexing.sync import sync_kb
+    from smartrag.core.kb import Home, add_source
     from tests.test_search_read import CharEmbedder
 
     home = Home(tmp_path / "home")
@@ -588,9 +588,9 @@ def test_the_gate_pauses_between_documents_and_is_not_work(tmp_path):
 
 
 def test_embedding_parallelism_comes_from_option_variable_then_config(tmp_path, monkeypatch):
-    from smartrag.errors import InvalidRequest
-    from smartrag.kb import Home, add_source
-    from smartrag.kb.sync import embedding_parallelism_setting, sync_kb
+    from smartrag.core.errors import InvalidRequest
+    from smartrag.core.indexing.sync import embedding_parallelism_setting, sync_kb
+    from smartrag.core.kb import Home, add_source
 
     home = Home(tmp_path / "home")
     docs = tmp_path / "docs"
@@ -621,7 +621,7 @@ def test_embedding_parallelism_from_an_env_file(tmp_path, monkeypatch):
 
     from typer.testing import CliRunner
 
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     for name in ("SMARTRAG_EMBEDDING_PARALLELISM", "SMARTRAG_HOME"):
         monkeypatch.setenv(name, "")  # so that it is restored after the test; --env sets it
@@ -647,11 +647,11 @@ def test_embedding_parallelism_from_an_env_file(tmp_path, monkeypatch):
 def test_embedding_parallelism_is_at_most_four_everywhere(tmp_path):
     from typer.testing import CliRunner
 
-    from smartrag.cli.main import app
-    from smartrag.errors import InvalidRequest
-    from smartrag.kb import Home
-    from smartrag.kb.config import MAX_EMBEDDING_PARALLELISM
-    from smartrag.kb.sync import sync_kb
+    from smartrag.core.errors import InvalidRequest
+    from smartrag.core.indexing.sync import sync_kb
+    from smartrag.core.kb import Home
+    from smartrag.core.kb.config import MAX_EMBEDDING_PARALLELISM
+    from smartrag.interfaces.cli.main import app
 
     assert MAX_EMBEDDING_PARALLELISM == 4
     home = Home(tmp_path / "home")

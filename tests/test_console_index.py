@@ -10,12 +10,12 @@ from http.server import ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 
-from smartrag.console import create_console_app
-from smartrag.console.app import _duration, _jst, _run_row
-from smartrag.kb import Home, add_source
-from smartrag.kb.lock import kb_lock
-from smartrag.kb.models import EndpointSettings
-from smartrag.kb.runs import list_runs, record_failure
+from smartrag.core.kb import Home, add_source
+from smartrag.core.kb.lock import kb_lock
+from smartrag.core.kb.models import EndpointSettings
+from smartrag.core.kb.runs import list_runs, record_failure
+from smartrag.interfaces.console import create_console_app
+from smartrag.interfaces.console.app import _duration, _jst, _run_row
 from tests.test_parallel_embedding import _Endpoint
 
 TOKEN = "t" * 40
@@ -160,7 +160,7 @@ def test_tasks_need_the_origin_and_a_session(console, home):
 
 
 def test_the_history_rows():
-    from smartrag.kb.runs import RunRow
+    from smartrag.core.kb.runs import RunRow
 
     base = {"id": 1, "operation": "sync", "created_index": False, "state": "succeeded",
             "started_at": "2026-12-07T01:02:03+00:00",
@@ -197,7 +197,7 @@ def test_reports_written_before_the_history_are_imported_once(home, endpoint):
     import json as _json
     import os
 
-    from smartrag.kb.sync import sync_kb
+    from smartrag.core.indexing.sync import sync_kb
 
     sync_kb(home, "legal")
     sync_kb(home, "legal")
@@ -307,7 +307,7 @@ def test_live_counts_while_running(console, endpoint):
 def test_an_older_history_gets_the_new_columns(home, endpoint):
     import sqlite3
 
-    from smartrag.kb.sync import sync_kb
+    from smartrag.core.indexing.sync import sync_kb
 
     sync_kb(home, "legal")
     db_path = home.kb_dir("legal") / "history.db"
@@ -358,7 +358,7 @@ def test_stopping_serve_stops_its_tasks(home, endpoint, monkeypatch):
 
 
 def test_a_task_is_interrupted_once():
-    from smartrag.console.jobs import _interrupt_once
+    from smartrag.interfaces.console.jobs import _interrupt_once
 
     handler = _interrupt_once()
     with pytest.raises(KeyboardInterrupt):
@@ -369,7 +369,7 @@ def test_a_task_is_interrupted_once():
 def test_the_stop_watcher_never_blocks_in_event_wait(monkeypatch):
     """A process that exits inside `multiprocessing.Event.wait()` leaves `set()` in serve
     waiting forever, so the watcher only polls."""
-    from smartrag.console import jobs
+    from smartrag.interfaces.console import jobs
 
     class Stop:
         def __init__(self) -> None:

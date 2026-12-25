@@ -8,10 +8,10 @@ import stat
 
 import pytest
 
-from smartrag.errors import ConfigError, Conflict, InvalidRequest, KbLocked, NotFound
-from smartrag.kb import Home, resolve_home
-from smartrag.kb.config import CONFIG_FILE, ConfigDocument, KbConfig, load_config
-from smartrag.kb.lock import LOCK_FILE, kb_lock, read_lock
+from smartrag.core.errors import ConfigError, Conflict, InvalidRequest, KbLocked, NotFound
+from smartrag.core.kb import Home, resolve_home
+from smartrag.core.kb.config import CONFIG_FILE, ConfigDocument, KbConfig, load_config
+from smartrag.core.kb.lock import LOCK_FILE, kb_lock, read_lock
 
 
 @pytest.fixture
@@ -189,8 +189,8 @@ def test_a_source_must_fit_its_dialect(source, message):
 
 
 def test_a_secret_of_a_source_is_a_reference(monkeypatch):
-    from smartrag import storage
-    from smartrag.storage import Dialect, Setting, api
+    from smartrag.core.util import storage
+    from smartrag.core.util.storage import Dialect, Setting, api
 
     monkeypatch.setattr(api, "_DIALECTS", dict(api._DIALECTS))
     storage.register(Dialect(
@@ -319,7 +319,7 @@ def test_set_needs_a_value_a_kb_and_the_lock(home):
 
 
 def test_remove_deletes_the_kb_but_never_source_files(home, tmp_path):
-    from smartrag.kb import add_source
+    from smartrag.core.kb import add_source
 
     originals = tmp_path / "docs"
     _write(originals / "a.txt", "keep me")
@@ -373,7 +373,7 @@ def test_live_lock_blocks(tmp_path):
 
 
 def test_commands_keep_hand_written_comments_and_formatting(home, tmp_path):
-    from smartrag.kb import add_source, remove_source
+    from smartrag.core.kb import add_source, remove_source
 
     docs = tmp_path / "docs"
     (docs / "sub").mkdir(parents=True)
@@ -415,7 +415,7 @@ def test_hand_edits_that_break_the_rules_are_caught_on_load(home):
 
 
 def test_new_kb_with_a_custom_endpoint(home):
-    from smartrag.kb.models import EndpointSettings
+    from smartrag.core.kb.models import EndpointSettings
 
     home.new("own", provider_id="custom", model_profile_id="bge-m3",
              endpoint=EndpointSettings(base_url="http://127.0.0.1:9000/v1",
@@ -487,7 +487,7 @@ def test_set_the_title(home):
 
 
 def test_chunk_sizes_at_creation_and_until_the_first_sync(home):
-    from smartrag.kb.models import ChunkSettings
+    from smartrag.core.kb.models import ChunkSettings
 
     home.new("legal", chunk=ChunkSettings(target_tokens=350, max_tokens=512))
     chunk = home.load("legal").chunk

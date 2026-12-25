@@ -13,7 +13,7 @@ import dataclasses
 import io
 from dataclasses import dataclass, field
 
-from smartrag.storage import (
+from smartrag.core.util.storage import (
     START_TOKEN,
     AccessDenied,
     Delta,

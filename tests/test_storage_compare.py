@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from smartrag.storage import Delta, Listing, ListOutcome, ObjectEntry, compare
+from smartrag.core.util.storage import Delta, Listing, ListOutcome, ObjectEntry, compare
 
 
 class Stored:

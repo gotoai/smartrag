@@ -10,10 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from smartrag.__about__ import __version__
-from smartrag.console import create_console_app
-from smartrag.console.security import cookie_name, host_name
-from smartrag.kb import Home
-from smartrag.kb.lock import LOCK_FILE
+from smartrag.core.kb import Home
+from smartrag.core.kb.lock import LOCK_FILE
+from smartrag.interfaces.console import create_console_app
+from smartrag.interfaces.console.security import cookie_name, host_name
 
 TOKEN = "t" * 40
 PORT = 8610
@@ -37,7 +37,7 @@ def home(tmp_path):
 
 def _empty_index(home, kb_id):
     """An index with no documents yet, as a sync leaves one."""
-    from smartrag.index import SqliteIndex
+    from smartrag.core.util.indexdb import SqliteIndex
 
     SqliteIndex.open(home.kb_dir(kb_id) / "index.db").close()
 
@@ -259,7 +259,7 @@ def test_the_provider_section_lists_the_providers_in_order(signed_in):
 
 def test_css_shows_one_provider_block_per_catalog_provider(console):
     css = console.get("/static/console.css").text
-    from smartrag.embedding.catalog import catalog
+    from smartrag.core.util.embedding.catalog import catalog
 
     for provider_id in catalog():
         assert f'option[value="{provider_id}"]:checked) .pblock-{provider_id}' in css
@@ -531,7 +531,7 @@ def test_a_refused_edit_stays_in_edit_mode(signed_in, home, data, status, code):
 
 
 def test_editing_a_locked_kb_is_refused(signed_in, home):
-    from smartrag.kb.lock import kb_lock
+    from smartrag.core.kb.lock import kb_lock
 
     with kb_lock(home.kb_dir("legal"), "kb sync"):
         response = signed_in.post("/kbs/legal/basic", headers=ORIGIN,
@@ -787,7 +787,7 @@ def test_an_overlapping_source_shows_the_warning(signed_in, folders):
 
 
 def test_adding_to_a_locked_kb(signed_in, home, folders):
-    from smartrag.kb.lock import kb_lock
+    from smartrag.core.kb.lock import kb_lock
 
     with kb_lock(home.kb_dir("legal"), "kb sync"):
         response = _add(signed_in, source_id="a", path=str(folders), action="save")
@@ -810,7 +810,7 @@ def test_sources_on_the_new_kb_page_and_a_remote_kb(signed_in, home):
 
 
 def test_patterns_given_by_hand_are_listed_as_they_are(signed_in, home, folders):
-    from smartrag.kb import add_source
+    from smartrag.core.kb import add_source
 
     add_source(home, "legal", "raw", str(folders), exclude=["**/tmp/**"])
     assert "除く: **/tmp/**" in _sources_section(signed_in.get("/kbs/legal").text)
@@ -820,7 +820,7 @@ def test_patterns_given_by_hand_are_listed_as_they_are(signed_in, home, folders)
 
 
 def _index(home, folders):
-    from smartrag.kb.sync import sync_kb
+    from smartrag.core.indexing.sync import sync_kb
     from tests.test_search_read import CharEmbedder
 
     (folders / "規程" / "休暇.md").write_text("# 休暇\n\n年休は10日。\n", encoding="utf-8")

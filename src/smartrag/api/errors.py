@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from smartrag.errors import EmbedderUnavailable, SmartRAGError
+from smartrag.core.errors import EmbedderUnavailable, SmartRAGError
 
 log = logging.getLogger("smartrag.api")
 

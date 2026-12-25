@@ -8,12 +8,12 @@ from collections import Counter
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.agent import AgentService, QueryEmbedders
-from smartrag.errors import InvalidRequest
-from smartrag.kb import Home, add_source
-from smartrag.kb.sync import sync_kb
-from smartrag.search import SearchFilter, search_kb
-from smartrag.search.models import CompactHit, SearchHit
+from smartrag.core.errors import InvalidRequest
+from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.kb import Home, add_source
+from smartrag.core.search import SearchFilter, search_kb
+from smartrag.core.search.models import CompactHit, SearchHit
+from smartrag.interfaces.agent import AgentService, QueryEmbedders
 from tests.test_attributes import publish
 from tests.test_search_read import CharEmbedder
 
@@ -193,7 +193,7 @@ def test_agents_get_compact_partitioned_hits_without_paths(home):
 async def test_mcp_search_takes_partition_by(home):
     from mcp import Client
 
-    from smartrag.mcp import build_server
+    from smartrag.interfaces.mcp import build_server
 
     server = build_server(home, embedders=QueryEmbedders(lambda _config: CharEmbedder()))
     async with Client(server) as client:
@@ -209,7 +209,7 @@ async def test_mcp_search_takes_partition_by(home):
 
 
 def test_cli_partition_options(home):
-    from smartrag.cli.main import app
+    from smartrag.interfaces.cli.main import app
 
     runner = CliRunner()
     base = ["run", "--home", str(home.root), "kb", "search", "--kb", "co", QUERY,

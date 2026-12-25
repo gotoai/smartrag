@@ -809,8 +809,8 @@ a scanned PDF or slides that hold only pictures, is skipped. Tables go through o
 converter, which can be tried on its own:
 
 ```sh
-python -m smartrag.extract 見積.xlsx            # each table as TSV, under its sheet and cell range
-python -m smartrag.extract 見積.csv --json      # the blocks: header, rows, source row numbers
+python -m smartrag.core.util.extract 見積.xlsx            # each table as TSV, under its sheet and cell range
+python -m smartrag.core.util.extract 見積.csv --json      # the blocks: header, rows, source row numbers
 ```
 
 CSV, TSV and Excel files become **table blocks**: Excel's own Table objects as they are,
@@ -824,7 +824,7 @@ them become one block, and multi-row headers become a header plus data rows.
 ## Embedding providers
 
 A kb picks a provider and one of its models from the catalog (`provider list`,
-`src/smartrag/embedding/providers.yaml`); everything else comes from the catalog:
+`src/smartrag/core/util/embedding/providers.yaml`); everything else comes from the catalog:
 
 | `provider_id` | Models | URL | Key |
 |---|---|---|---|
@@ -970,21 +970,27 @@ smartrag mcp [--env FILE] [--home DIR] [--project N] [--allow-kb ID]...     # MC
 
 ```
 src/smartrag/
-  models.py        request/response schemas (the contract)
-  errors.py        errors with stable codes
-  paging.py        opaque cursors bound to their request
-  engine/          RetrievalEngine protocol; in-memory engine + sample corpus for tests
-  kb/              knowledge bases (core library): home, config.yaml schema, lock, sources,
-                   sync, reindex, attributes, run history
-  storage/         where sources live: the dialect interface, the local folder dialect,
-                   include/exclude patterns
-  extract/         source files to text; tabular.py: CSV/TSV/Excel to TSV table blocks
-  chunking.py      units to chunks; index/: SQLite store and bigram lexify
-  embedding/       provider catalog, resolve, dialects (marking, wire), the HTTP embedder
-  search/          kb search (hybrid, RRF, paging), kb read and kb describe
-  agent/           the agent's view: usable kbs, safe errors, fast-failing embedders
-  mcp/             MCP server over agent/ (`smartrag mcp`)
-  api/             FastAPI app: query routes, ops routes, error shape
-  console/         the web console: pages over the core library, sign-in and its guard
-  cli/             `smartrag run` (kb, source, provider), `smartrag serve`, `smartrag mcp`
+  interfaces/        how people and programs reach Smart RAG
+    cli/             `smartrag run` (kb, source, provider), `smartrag serve`, `smartrag mcp`;
+                     --env files, the settings of `serve`
+    console/         the web console: pages over the core, sign-in and its guard
+    mcp/             MCP server over agent/ (`smartrag mcp`)
+    agent/           the agent's view: usable kbs, safe errors, fast-failing embedders
+  core/              all functions; imports nothing from interfaces/
+    errors.py        errors with stable codes
+    kb/              knowledge bases: home, config.yaml schema, lock, sources, attributes,
+                     run history
+    indexing/        sync and reindex
+    search/          kb search (hybrid, RRF, paging), kb read and kb describe
+    util/            what the core is built from; each part has one job
+      storage/       where sources live: the dialect interface, the local folder dialect,
+                     include/exclude patterns
+      extract/       source files to text; tabular.py: CSV/TSV/Excel to TSV table blocks
+      chunking.py    units to chunks
+      embedding/     provider catalog, resolve, dialects (marking, wire), the HTTP embedder,
+                     parallel requests
+      indexdb/       the SQLite index and its keyword text
+  api/, engine/, models.py, paging.py
+                     the Web API, not served yet: routes, its engine interface with an
+                     in-memory engine for tests, schemas, cursors
 ```

@@ -7,7 +7,7 @@ import json
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.cli.main import app
+from smartrag.interfaces.cli.main import app
 
 runner = CliRunner()
 
