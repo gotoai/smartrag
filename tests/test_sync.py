@@ -416,22 +416,22 @@ def _switch_model(home, kb, old, new):
 def test_a_model_in_another_vector_space_stops_the_sync(home, docs):
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
-    _switch_model(home, "legal", "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@8k")
+    _switch_model(home, "legal", "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@32k")
     with pytest.raises(ConfigError, match="cannot be mixed"):
         sync_kb(home, "legal", embedder=FakeEmbedder())
 
 
 def test_a_profile_in_the_same_vector_space_keeps_every_vector(home, docs):
-    home.new("multi", model_profile_id="harrier-oss-v1-0.6b@32k")
+    home.new("multi", provider_id="voyage_ai", model_profile_id="voyage-4-lite")
     add_source(home, "multi", "docs", str(docs))
     first = sync_kb(home, "multi", embedder=FakeEmbedder())
-    _switch_model(home, "multi", "harrier-oss-v1-0.6b@32k", "harrier-oss-v1-0.6b@8k")
+    _switch_model(home, "multi", "voyage-4-lite", "voyage-4-large")
     embedder = FakeEmbedder()
     second = sync_kb(home, "multi", embedder=embedder)
     assert second.vector_space == first.vector_space
     assert second.counts.unchanged == 3 and embedder.calls == []
     store = SqliteIndex.open(home.project_dir / "multi" / "index.db", readonly=True)
-    assert store.meta("model_profile_id") == "harrier-oss-v1-0.6b@8k"
+    assert store.meta("model_profile_id") == "voyage-4-large"
     store.close()
 
 

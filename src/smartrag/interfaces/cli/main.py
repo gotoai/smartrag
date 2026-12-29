@@ -40,31 +40,46 @@ def _is_loopback(host: str) -> bool:
 
 @app.command()
 def serve(
-    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs "
-                                                   "[default: $SMARTRAG_HOME or ~/.smartrag]"),
+    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs.",
+                                show_default="$SMARTRAG_HOME or ~/.smartrag"),
+    project: int = typer.Option(None, "--project", min=0, metavar="N",
+                                help="Limit the web console to this project, which its pages "
+                                     "then do not name.", show_default="every project"),
+    kb_pages_only: TrueFalse = typer.Option(
+        TrueFalse.false, "--kb-pages-only", case_sensitive=False,
+        help="true: the web console has only the pages of single kbs, at "
+             "/projects/N/kbs/ID, and nothing above them, for an app that lists and creates "
+             "the kbs itself."),
     host: str = typer.Option(None, help="Loopback bind address for both servers: 127.0.0.1, "
-                                        "::1 or localhost [default: $SMARTRAG_HOST or 127.0.0.1]"),
+                                        "::1 or localhost.",
+                             show_default="$SMARTRAG_HOST or 127.0.0.1"),
     port: int = typer.Option(None, min=0, max=65535,
-                             help="The query plane's port [default: $SMARTRAG_PORT or 8710]"),
+                             help="The query plane's port.", show_default="$SMARTRAG_PORT or 8710"),
     console: TrueFalse = typer.Option(None, "--console", case_sensitive=False,
-                                      help="Start the web console "
-                                           "[default: $SMARTRAG_CONSOLE or true]"),
+                                      help="Start the web console.",
+                                      show_default="$SMARTRAG_CONSOLE or true"),
     console_port: int = typer.Option(None, "--console-port", min=0, max=65535,
-                                     help="The web console's port "
-                                          "[default: $SMARTRAG_CONSOLE_PORT or 8610]"),
+                                     help="The web console's port.",
+                                     show_default="$SMARTRAG_CONSOLE_PORT or 8610"),
     log_level: str = typer.Option("info"),
+    exit_with_parent: TrueFalse = typer.Option(
+        TrueFalse.false, "--exit-with-parent", case_sensitive=False,
+        help="true: stop cleanly, with any running index task, when stdin closes, which is "
+             "how a parent app (for example Kari) says it has gone."),
     env_file: Path = typer.Option(None, "--env", metavar="FILE",
                                   help="Read environment variables from this file first; variables already set win."),
 ) -> None:
     """Run the web console, the admin plane for a person in a browser, on a loopback
     address. It needs a token: $SMARTRAG_CONSOLE_TOKEN, or one generated at each start
-    and printed in the sign-in address. It works on the kbs of project 0. The query-plane
+    and printed in the sign-in address. It covers the kbs of every project, or
+    of the one --project names. The query-plane
     Web API is not available yet."""
     import secrets
 
     from pydantic import ValidationError
 
-    from smartrag.core.operations import Home, resolve_home
+    from smartrag.core.operations import resolve_home
+    from smartrag.interfaces.cli.parent import stop_when_stdin_closes
     from smartrag.interfaces.cli.serve import Listener, bind, configure_logging, run, url_host
     from smartrag.interfaces.cli.settings import CONSOLE_TOKEN_MIN_LENGTH, Settings
     from smartrag.interfaces.console import create_console_app
@@ -99,14 +114,21 @@ def serve(
                    f"for the web console: {exc.strerror or exc}", err=True)
         raise typer.Exit(1) from None
     bound_port = sock.getsockname()[1]
-    console_app = create_console_app(Home(resolve_home(home)), token=token, port=bound_port)
+    console_app = create_console_app(resolve_home(home), token=token, port=bound_port,
+                                     key_hint=settings.console_key_hint,
+                                     only_project=project, kb_pages_only=bool(kb_pages_only))
     listener = Listener(console_app, sock, settings.host)
 
     address = f"http://{url_host(settings.host)}:{bound_port}/"
     typer.echo(f"Web console: {address}" + ("" if given else f"?token={token}"), err=True)
+    if kb_pages_only:
+        typer.echo("Only the pages of single kbs are served: "
+                   f"/projects/{'N' if project is None else project}/kbs/ID", err=True)
     typer.echo(f"Query plane: not available yet (nothing listens on port {settings.port})",
                err=True)
     configure_logging(log_level)
+    if exit_with_parent:
+        stop_when_stdin_closes()
     try:
         run([listener], log_level)
     finally:
@@ -120,12 +142,10 @@ def _usage_error(message: str) -> NoReturn:
 
 @app.command("mcp")
 def mcp_command(
-    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs "
-                                                   "[default: $SMARTRAG_HOME or ~/.smartrag]"),
+    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs.",
+                                show_default="$SMARTRAG_HOME or ~/.smartrag"),
     project: int = typer.Option(0, "--project", min=0, metavar="N",
                                 help="Serve the kbs of this project: a non-negative integer."),
-    allow_kb: list[str] = typer.Option(None, "--allow-kb",
-                                       help="Offer only this kb. Repeatable [default: all]."),
     env_file: Path = typer.Option(None, "--env", metavar="FILE",
                                   help="Read environment variables from this file first; variables already set win."),
 ) -> None:
@@ -143,7 +163,7 @@ def mcp_command(
             load_env_file(env_file)
         except EnvFileError as exc:
             typer.echo(f"smartrag mcp: {exc}; starting without it", err=True)
-    run_stdio(Home(resolve_home(home), project), allow_kb or None)
+    run_stdio(Home(resolve_home(home), project))
 
 
 @app.command()

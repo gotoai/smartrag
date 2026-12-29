@@ -53,6 +53,7 @@ from smartrag.core.kb.models import (
 from smartrag.core.kb.tree import FolderTree, left_out
 from smartrag.core.util.extract.sniff import NEVER_TEXT, SNIFF_BYTES, is_text_file, looks_binary
 from smartrag.core.util.extract.units import EXTRACTOR_EXTENSIONS
+from smartrag.core.util.ignoreparser import escape
 from smartrag.core.util.storage import (
     LOCAL_FOLDER,
     AccessDenied,
@@ -63,7 +64,7 @@ from smartrag.core.util.storage import (
     get_dialect,
 )
 from smartrag.core.util.storage.local import LocalFolder
-from smartrag.core.util.storage.patterns import Matcher, escape
+from smartrag.core.util.storage.patterns import Matcher
 
 #: Always left out, whatever a source's own patterns say: editor and OS litter, folders
 #: that are never documents, generated files, and secrets.

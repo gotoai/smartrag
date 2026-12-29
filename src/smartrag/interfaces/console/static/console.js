@@ -1,6 +1,6 @@
 "use strict";
 
-// Ask before a form whose action cannot be taken back (再作成, 中止).
+// Ask before a form whose action cannot be taken back (再作成, 中止, removing an indexed source).
 document.addEventListener("submit", (event) => {
   const message = event.target.dataset.confirm;
   if (message && !window.confirm(message)) {

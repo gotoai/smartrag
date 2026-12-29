@@ -11,7 +11,8 @@ import pytest
 from smartrag.core.errors import ConfigError, Conflict, InvalidRequest, KbLocked, NotFound
 from smartrag.core.kb.config import CONFIG_FILE, ConfigDocument, KbConfig, load_config
 from smartrag.core.kb.lock import LOCK_FILE, kb_lock, read_lock
-from smartrag.core.operations import Home, resolve_home
+from smartrag.core.operations import Home, list_projects, resolve_home
+from tests.own_endpoint import own_endpoint
 
 
 @pytest.fixture
@@ -58,6 +59,21 @@ def test_a_kb_directly_under_the_home_is_not_seen(home):
     assert home.list().kbs == []
     with pytest.raises(NotFound):
         home.load("legal")
+
+
+def test_the_projects_of_a_home(tmp_path):
+    root = tmp_path / "home"
+    assert list_projects(root).projects == [] and not list_projects(root).home_exists
+    for name in ("10", "7", "0", "007", "-1", "７", "notes", "9" * 255):
+        (root / name).mkdir(parents=True)
+    (root / "8").write_text("a file")
+    Home(root, 7).new("legal")
+    Home(root, 7).new("hr")
+    (root / "7" / "notes").mkdir()
+    listed = list_projects(root)
+    assert listed.home == str(root) and listed.home_exists
+    assert [(p.project, p.kbs) for p in listed.projects] == [
+        (0, 0), (7, 2), (10, 0), (10**255 - 1, 0)]
 
 
 @pytest.mark.parametrize("project", [-1, 1.0, "7", True])
@@ -238,7 +254,6 @@ def test_list_reports_each_kb_without_failing_on_a_broken_one(home):
 
 def test_status_warns_about_what_needs_doing(home, monkeypatch, tmp_path):
     monkeypatch.delenv("GOTOAI_EMBED_API_KEY", raising=False)
-    monkeypatch.setenv("GOTOAI_EMBED_BASE_URL", "http://gotoai.local/v1")
     home.new("legal")
     status = home.status("legal")
     assert status.env.missing == ["GOTOAI_EMBED_API_KEY"]
@@ -432,6 +447,45 @@ def test_new_kb_with_a_custom_endpoint(home):
         home.new("bad", provider_id="openai", model_profile_id="text-embedding-3-small",
                  endpoint=EndpointSettings(api_key="sk-abc"))
     assert not home.kb_dir("bad").exists()
+
+
+def test_a_change_keeps_what_a_custom_section_says_by_hand(home):
+    from smartrag.core.kb.models import EndpointSettings
+
+    home.new("own", **own_endpoint())
+    path = home.kb_dir("own") / CONFIG_FILE
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "model_canonical_name: ruri-v3-310m@8k",
+        "model_canonical_name: GotoAI-Inc/ruri-v3-310m-mirror\n"
+        "  model_embedding_compatibility_id: cl-nagoya/ruri-v3-310m"), encoding="utf-8")
+    home.set_embedding("own", endpoint=EndpointSettings(base_url="http://127.0.0.1:9000/v1"))
+    embedding = home.load("own").embedding
+    assert embedding.base_url == "http://127.0.0.1:9000/v1"
+    assert embedding.dialect == "openai_input_type"
+    assert embedding.model_canonical_name == "GotoAI-Inc/ruri-v3-310m-mirror"
+    assert embedding.model_embedding_compatibility_id == "cl-nagoya/ruri-v3-310m"
+    # Another model does not take over the names of the one before.
+    home.set_embedding("own", model_profile_id="bge-m3")
+    embedding = home.load("own").embedding
+    assert embedding.model_canonical_name == "bge-m3"
+    assert embedding.model_embedding_compatibility_id is None
+
+
+def test_prefix_templates_stay_with_their_dialect(home):
+    from smartrag.core.kb.models import EndpointSettings
+
+    home.new("own", **own_endpoint())
+    path = home.kb_dir("own") / CONFIG_FILE
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "dialect: openai_input_type",
+        "dialect: openai_prefix\n  prefix: {query: 'Q: {text}', document: 'D: {text}'}"),
+        encoding="utf-8")
+    home.set_embedding("own", model_profile_id="bge-m3")
+    embedding = home.load("own").embedding
+    assert embedding.prefix is not None and embedding.prefix.query == "Q: {text}"
+    home.set_embedding("own", endpoint=EndpointSettings(dialect="openai_input_type"))
+    embedding = home.load("own").embedding
+    assert embedding.dialect == "openai_input_type" and embedding.prefix is None
 
 
 def test_set_embedding_until_the_first_sync(home, monkeypatch):

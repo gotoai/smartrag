@@ -9,7 +9,7 @@ them; no logic of its own. Errors are in `smartrag.core.errors`. Nothing else in
 
 from smartrag.core.indexing.reindex import reindex
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb.home import Home, resolve_home
+from smartrag.core.kb.home import Home, list_projects, project_of, resolve_home
 from smartrag.core.kb.models import (
     ChunkSettings,
     EndpointSettings,
@@ -20,6 +20,7 @@ from smartrag.core.kb.models import (
     KbStatus,
     KbUpdated,
     KbVerified,
+    ProjectList,
     SourceAdded,
     SourceList,
     SourceRemoved,
@@ -70,6 +71,7 @@ __all__ = [
     "KbStatus",
     "KbUpdated",
     "KbVerified",
+    "ProjectList",
     "ProviderList",
     "ReadChunk",
     "RunPage",
@@ -85,8 +87,10 @@ __all__ = [
     "SyncReport",
     "add_source",
     "describe_kb",
+    "list_projects",
     "list_runs",
     "list_sources",
+    "project_of",
     "provider_list",
     "read_chunk",
     "reindex",

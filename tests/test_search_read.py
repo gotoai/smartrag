@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 
 import pytest
 from typer.testing import CliRunner
@@ -19,6 +20,7 @@ from smartrag.core.errors import (
 )
 from smartrag.core.indexing.sync import sync_kb
 from smartrag.core.operations import Home, SearchFilter, add_source, read_chunk, search_kb
+from smartrag.core.search import query as query_module
 
 ALPHABET = "相続税評価更正処分電子申告義務消費年休規程賃金"
 
@@ -146,6 +148,37 @@ def test_a_sync_expires_open_cursors(home, tmp_path):
     with pytest.raises(CursorExpired):
         search_kb(home, "legal", "申告 相続税 賃金", limit=1, cursor=first.next_cursor,
                   embedder=CharEmbedder())
+
+
+def _delete_everything(home):
+    """As a sync does when it replaces documents: committed on a connection of its own."""
+    with closing(sqlite3.connect(home.kb_dir("legal") / "index.db")) as db, db:
+        db.execute("DELETE FROM chunks")
+        db.execute("DELETE FROM documents")
+        db.execute("DELETE FROM contents")
+
+
+def test_a_search_sees_one_state_of_the_index(home, monkeypatch):
+    select = query_module._select
+
+    def then_a_commit(*args):
+        kept = select(*args)
+        _delete_everything(home)
+        return kept
+
+    monkeypatch.setattr(query_module, "_select", then_a_commit)
+    assert search_kb(home, "legal", "相続税", embedder=CharEmbedder()).results
+    monkeypatch.undo()
+    assert search_kb(home, "legal", "相続税", embedder=CharEmbedder()).results == []
+
+
+def test_the_index_is_not_held_while_the_query_is_embedded(home):
+    class CommitsMeanwhile(CharEmbedder):
+        def embed(self, texts, side):
+            _delete_everything(home)
+            return super().embed(texts, side)
+
+    assert search_kb(home, "legal", "相続税", embedder=CommitsMeanwhile()).results == []
 
 
 def test_highlights_and_text(home):

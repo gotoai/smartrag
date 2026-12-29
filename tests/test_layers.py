@@ -13,7 +13,8 @@ ALLOWED = {
     # part of the package: what it may import besides itself, `core.errors` and the version
     "core.util.refs": set(),
     "core.util.tokens": set(),
-    "core.util.storage": set(),
+    "core.util.ignoreparser": set(),
+    "core.util.storage": {"core.util.ignoreparser"},
     "core.util.extract": set(),
     "core.util.indexdb": set(),
     "core.util.chunking": {"core.util.extract", "core.util.tokens"},

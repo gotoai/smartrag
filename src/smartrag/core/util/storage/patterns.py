@@ -23,44 +23,17 @@ storage.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 
-from pathspec import GitIgnoreSpec
+from smartrag.core.util.ignoreparser import IgnoreRules, PatternError
+
+__all__ = ["Matcher", "PatternError", "check_patterns"]
 
 
-class PatternError(ValueError):
-    """A pattern that cannot be used."""
-
-    def __init__(self, pattern: str, problem: str) -> None:
-        super().__init__(f"invalid pattern {pattern!r}: {problem}")
-        self.pattern = pattern
-
-
-def _compile(patterns: Sequence[str]) -> GitIgnoreSpec | None:
+def _compile(patterns: Sequence[str]) -> IgnoreRules | None:
     if isinstance(patterns, str):
         raise TypeError("patterns are a list of text, not one text")
-    for pattern in patterns:
-        if not pattern.strip():
-            raise PatternError(pattern, "a pattern is not empty")
-        if pattern.startswith("#"):
-            raise PatternError(pattern, "write a leading '#' as '\\#'")
-        try:
-            GitIgnoreSpec.from_lines([pattern])
-        except ValueError as exc:
-            raise PatternError(pattern, "not a .gitignore pattern") from exc
-    if not patterns:
-        return None
-    return GitIgnoreSpec.from_lines([pattern.lower() for pattern in patterns])
-
-
-_SPECIAL = re.compile(r"([\\*?\[\]!#])")
-
-
-def escape(text: str) -> str:
-    """The pattern text that matches `text` itself, whatever characters it holds."""
-    escaped = _SPECIAL.sub(r"\\\1", text)
-    return escaped[:-1] + "\\ " if escaped.endswith(" ") else escaped
+    return IgnoreRules(patterns, ignore_case=True) if patterns else None
 
 
 def check_patterns(patterns: Sequence[str]) -> None:
@@ -80,8 +53,7 @@ class Matcher:
         which has already asked about every folder above."""
         if self._exclude is None:
             return False
-        # A path that ends in "/" is how the pattern library recognises a folder.
-        return self._exclude.match_file(path.lower() + ("/" if folder else ""))
+        return self._exclude.decide(path, folder=folder) is True
 
     def excludes_path(self, path: str, *, folder: bool = False) -> bool:
         """Whether `exclude` matches the object or a folder above it: the answer a walk
@@ -98,4 +70,4 @@ class Matcher:
         """Whether `include` takes the file: the list is empty, or it matches."""
         if self._include is None:
             return True
-        return self._include.match_file(path.lower())
+        return self._include.covers(path)

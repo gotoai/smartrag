@@ -31,15 +31,28 @@ class KbList(BaseModel):
     kbs: list[KbSummary]
 
 
+class ProjectSummary(BaseModel):
+    project: int
+    kbs: int
+    """How many kbs it holds."""
+
+
+class ProjectList(BaseModel):
+    home: str
+    home_exists: bool
+    projects: list[ProjectSummary]
+
+
 class EndpointSettings(BaseModel):
     """What a kb may set about its provider beyond the provider and the model. A custom
-    endpoint needs `dimensions` and `max_input_tokens`; `base_url` applies to GotoAI and
-    custom; `api_key` is a `${VAR}` reference, never the key."""
+    endpoint needs `dimensions` and `max_input_tokens`; `base_url` and `dialect` apply only
+    to it; `api_key` is a `${VAR}` reference, never the key."""
 
     base_url: str | None = None
     api_key: str | None = None
     dimensions: int | None = None
     max_input_tokens: int | None = None
+    dialect: str | None = None
 
 
 class ChunkSettings(BaseModel):

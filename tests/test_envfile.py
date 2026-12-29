@@ -104,7 +104,7 @@ def test_serve_takes_its_settings_from_the_file(tmp_path, clean):
 def test_mcp_starts_without_a_bad_file_and_reads_a_good_one(tmp_path, clean, monkeypatch):
     started = []
     monkeypatch.setattr("smartrag.interfaces.mcp.run_stdio",
-                        lambda home, allow: started.append((home.root, allow)))
+                        lambda home: started.append(home.root))
     bad = _write(tmp_path, "not a variable\n")
     result = runner.invoke(app, ["mcp", "--env", str(bad)])
     assert result.exit_code == 0 and len(started) == 1
@@ -113,13 +113,13 @@ def test_mcp_starts_without_a_bad_file_and_reads_a_good_one(tmp_path, clean, mon
     good.write_text(f"SMARTRAG_HOME={tmp_path / 'home'}\n", encoding="utf-8")
     result = runner.invoke(app, ["mcp", "--env", str(good)])
     assert result.exit_code == 0
-    assert started[-1][0] == tmp_path / "home"
+    assert started[-1] == tmp_path / "home"
 
 
 def test_mcp_serves_one_project(tmp_path, clean, monkeypatch):
     started = []
     monkeypatch.setattr("smartrag.interfaces.mcp.run_stdio",
-                        lambda home, allow: started.append(home.project))
+                        lambda home: started.append(home.project))
     assert runner.invoke(app, ["mcp", "--home", str(tmp_path)]).exit_code == 0
     assert runner.invoke(app, ["mcp", "--home", str(tmp_path), "--project", "7"]).exit_code == 0
     assert started == [0, 7]

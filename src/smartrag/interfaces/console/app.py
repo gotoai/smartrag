@@ -7,12 +7,13 @@ The pages have no stable contract and no outside callers.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Form, Request
+from fastapi import APIRouter, Depends, FastAPI, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -31,6 +32,7 @@ from smartrag.core.kb.attributes import (
 )
 from smartrag.core.kb.config import DEFAULT_MODEL, DEFAULT_PROVIDER, MAX_DESCRIPTION
 from smartrag.core.kb.filetypes import ALL_TYPES, FILE_TYPES, OTHER_TEXT, type_patterns, types_of
+from smartrag.core.kb.home import DEFAULT_PROJECT
 from smartrag.core.kb.lock import read_lock
 from smartrag.core.operations import (
     ChunkSettings,
@@ -38,8 +40,10 @@ from smartrag.core.operations import (
     Home,
     RunRow,
     add_source,
+    list_projects,
     list_runs,
     list_sources,
+    project_of,
     provider_list,
     remove_source,
     update_source,
@@ -192,6 +196,28 @@ def _run_row(run: RunRow) -> dict[str, Any]:
             "tokens": f"{run.tokens_estimated:,}", "state": state, "detail": detail}
 
 
+def _kb_url(home: Home, kb_id: str) -> str:
+    return f"/projects/{home.project}/kbs/{quote(kb_id)}"
+
+
+_KB_ADDRESS = re.compile(r"/projects/[0-9]+/kbs/[a-z0-9_-]+")
+
+
+def _kb_address(path: str) -> str:
+    """The kb's page that an address belongs to, or nothing."""
+    found = _KB_ADDRESS.match(path)
+    return found[0] if found else ""
+
+
+def _typed_project(text: str) -> int:
+    """The project typed in the new-kb form. Full-width digits are digits too."""
+    project = project_of(str(int(text))) if text.isdecimal() and len(text) < 256 else None
+    if project is None:
+        raise InvalidRequest(f"the project must be a non-negative integer, not {text!r}",
+                             {"project": text})
+    return project
+
+
 def _history_page(home: Home, kb_id: str, page: int | None, size: int | None) -> dict[str, Any]:
     """One page of the kb's task history, and what the pager needs."""
     size = size if size in PAGE_SIZES else PAGE_SIZES[0]
@@ -254,9 +280,9 @@ PROVIDER_LABELS = {
     "mistral": "Mistral",
     "custom": "Custom (OpenAI API compatible)",
 }
-_FORM_FIELDS = ("kb", "title", "description", "kind", "remote", "remote_kb", "token_env")
+_NEW_KB = {"project": str(DEFAULT_PROJECT), "kb": "", "title": "", "description": ""}
 _CUSTOM_FIELDS = ("custom_base_url", "custom_model", "custom_api_key", "custom_dimensions",
-                  "custom_max_input_tokens")
+                  "custom_max_input_tokens", "custom_dialect")
 _CHUNK_FIELDS = {"chunk_target": "target_tokens", "chunk_max": "max_tokens",
                  "chunk_min": "min_tokens"}
 _CHUNK_LABELS = {"chunk_target": "目標トークン数", "chunk_max": "最大トークン数",
@@ -301,7 +327,8 @@ def _config_choice(embedding: EmbeddingConfig, chunk: ChunkConfig | None) -> dic
                       custom_model=embedding.model_profile_id,
                       custom_api_key=embedding.api_key or "",
                       custom_dimensions=str(embedding.dimensions or ""),
-                      custom_max_input_tokens=str(embedding.max_input_tokens or ""))
+                      custom_max_input_tokens=str(embedding.max_input_tokens or ""),
+                      custom_dialect=embedding.dialect or "")
     return choice
 
 
@@ -328,26 +355,38 @@ def _chosen(choice: dict[str, Any]) -> tuple[str, str, EndpointSettings | None]:
         base_url=choice["custom_base_url"] or None,
         api_key=choice["custom_api_key"] or None,
         dimensions=_whole_number(choice["custom_dimensions"], "Dimensions"),
-        max_input_tokens=_whole_number(choice["custom_max_input_tokens"], "Max Input Tokens"))
+        max_input_tokens=_whole_number(choice["custom_max_input_tokens"], "Max Input Tokens"),
+        dialect=choice["custom_dialect"] or None)
 
 
 class SignInRequired(Exception):
-    def __init__(self, failed: bool = False) -> None:
+    def __init__(self, failed: bool = False, back: str = "") -> None:
         self.failed = failed
+        self.back = back
 
 
-def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
-    """The console for `home`. `token` signs browsers in; `port` names the session cookie.
+def create_console_app(root: Path, *, token: str, port: int,
+                       key_hint: str | None = None, only_project: int | None = None,
+                       kb_pages_only: bool = False) -> FastAPI:
+    """The console for every project of the home `root`, or for `only_project` alone, which
+    no page then names. With `kb_pages_only` there are the kbs' own pages and no way out of
+    them: no list, no new-kb form, no settings, no sign-out. `token` signs browsers in;
+    `port` names the session cookie; `key_hint` replaces the advice on how to set a
+    provider's key.
     No page shows environment variables or where a setting came from: the settings page
     shows only the values in effect that are safe to show."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    jobs = Jobs(home)
+    jobs = Jobs()
     app.state.jobs = jobs
     sessions = Sessions()
     cookie = cookie_name(port)
     env = Environment(loader=PackageLoader("smartrag.interfaces.console", "templates"),
                       autoescape=select_autoescape(default=True), trim_blocks=True,
                       lstrip_blocks=True)
+    env.globals["key_hint"] = (key_hint or "").strip()
+    env.globals["one_project"] = only_project is not None
+    env.globals["kb_pages_only"] = kb_pages_only
+    new_kb = {**_NEW_KB, "project": str(only_project or DEFAULT_PROJECT)}
     templates = Jinja2Templates(env=env)
 
     def page(request: Request, name: str, status_code: int = 200, **context: Any) -> Response:
@@ -371,7 +410,16 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
         return kb_page(request, status_code, kb=None, form=form, choice=choice, error=error,
                        max_description=MAX_DESCRIPTION, default_model=DEFAULT_MODEL)
 
-    def existing_kb_page(request: Request, kb_id: str, status_code: int = 200, *,
+    def project_home(project: str) -> Home:
+        """The project named in a page's address."""
+        number = project_of(project)
+        if number is None or (only_project is not None and number != only_project):
+            raise NotFound(f"no project {project!r}", {"project": project})
+        return Home(root, number)
+
+    in_project = Depends(project_home)
+
+    def existing_kb_page(request: Request, home: Home, kb_id: str, status_code: int = 200, *,
                          choice: dict[str, Any] | None = None,
                          chunk_values: dict[str, str] | None = None,
                          **context: Any) -> Response:
@@ -392,7 +440,7 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
                                {s.id: _types_label(s.include, s.exclude) for s in listed})
             context.setdefault("source_attributes", {
                 s.id: _attributes_folder(s.root, schema=False)["state"] for s in listed})
-            job = jobs.current(kb_id)
+            job = jobs.current(home, kb_id)
             context.setdefault("job", _job_view(job.snapshot()) if job else None)
             holder = read_lock(home.kb_dir(kb_id))
             context.setdefault("other_holder", holder if job is None and holder is not None
@@ -417,7 +465,7 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
                 types = types_of(view.include, view.exclude)
                 chosen = context.pop("chosen_types", None)
                 context.setdefault("source_edit", {
-                    "id": view.id, "root": view.root,
+                    "id": view.id, "root": view.root, "documents": view.documents,
                     "types": chosen if chosen is not None else types or [],
                     "patterns": None if types is not None else _types_label(view.include,
                                                                             view.exclude)})
@@ -428,135 +476,143 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
                 context.setdefault("folder", browse(context["add"]["path"] or None))
                 context.setdefault("attributes", _attributes_folder(context["add"]["path"]))
                 context.setdefault("file_types", _FILE_TYPE_ROWS)
-        return kb_page(request, status_code, kb=config, choice=choice, indexed=indexed,
+        return kb_page(request, status_code, kb=config, project=home.project,
+                       kb_url=_kb_url(home, kb_id), choice=choice, indexed=indexed,
                        missing_env=config.missing_env(), max_description=MAX_DESCRIPTION,
                        **context)
 
     @app.exception_handler(SignInRequired)
     async def _sign_in_page(request: Request, exc: SignInRequired) -> Response:
-        return page(request, "sign_in.html", 401, failed=exc.failed, signed_in=False)
+        back = (exc.back or _kb_address(request.url.path)) if kb_pages_only else ""
+        return page(request, "sign_in.html", 401, failed=exc.failed, back=back,
+                    signed_in=False)
 
     @app.exception_handler(SmartRAGError)
     async def _error_page(request: Request, exc: SmartRAGError) -> Response:
-        return page(request, "error.html", exc.status, code=exc.code, message=exc.message)
+        context = {"signed_in": False} if kb_pages_only else {}  # no topics to go to
+        return page(request, "error.html", exc.status, code=exc.code, message=exc.message,
+                    **context)
 
     @app.post("/sign-in")
-    def sign_in_form(request: Request, token_given: str = Form("", alias="token")) -> Response:
+    def sign_in_form(request: Request, token_given: str = Form("", alias="token"),
+                     back: str = Form("")) -> Response:
+        back = _kb_address(back) if kb_pages_only else ""
         if not token_matches(token_given, token):
             log.warning("console sign-in failed from %s",
                         request.client.host if request.client else "-")
-            raise SignInRequired(failed=True)
-        return sign_in(RedirectResponse("/kbs", status_code=303), sessions, cookie)
+            raise SignInRequired(failed=True, back=back)
+        if kb_pages_only and not back:
+            return sign_in(page(request, "signed_in.html", signed_in=False), sessions, cookie)
+        return sign_in(RedirectResponse(back or "/kbs", status_code=303), sessions, cookie)
 
-    @app.post("/sign-out")
+    above_kbs = APIRouter()
+
+    @above_kbs.post("/sign-out")
     def sign_out(request: Request) -> Response:
         sessions.drop(request.cookies.get(cookie))
         response = RedirectResponse("/", status_code=303)
         response.delete_cookie(cookie, path="/", httponly=True, samesite="strict")
         return response
 
-    @app.get("/", dependencies=[Depends(signed_in)])
-    def root() -> Response:
+    @above_kbs.get("/", dependencies=[Depends(signed_in)])
+    def first_page() -> Response:
         return RedirectResponse("/kbs", status_code=303)
 
-    @app.get("/kbs", dependencies=[Depends(signed_in)])
+    @above_kbs.get("/kbs", dependencies=[Depends(signed_in)])
     def kbs_page(request: Request) -> Response:
-        listing = home.list()
-        locks = {item.kb: read_lock(home.kb_dir(item.kb))
-                 for item in listing.kbs if item.status == "locked"}
-        return page(request, "kbs.html", active="kbs", listing=listing, locks=locks,
+        groups = []
+        projects = ([found.project for found in list_projects(root).projects]
+                    if only_project is None else [only_project])
+        for project in projects:
+            home = Home(root, project)
+            if kbs := home.list().kbs:
+                groups.append({"project": project, "rows": [
+                    {"kb": item, "url": _kb_url(home, item.kb),
+                     "holder": read_lock(home.kb_dir(item.kb))
+                     if item.status == "locked" else None} for item in kbs]})
+        return page(request, "kbs.html", active="kbs", groups=groups,
+                    name_projects=only_project is None and any(
+                        group["project"] != DEFAULT_PROJECT for group in groups),
                     kinds=KINDS, statuses=STATUSES)
 
-    @app.get("/new-kb", dependencies=[Depends(signed_in)])
+    @above_kbs.get("/new-kb", dependencies=[Depends(signed_in)])
     def kb_new_page(request: Request) -> Response:
-        form = dict.fromkeys(_FORM_FIELDS, "")
-        form.update(kind="local")
-        return new_kb_page(request, form, _default_choice())
+        return new_kb_page(request, new_kb, _default_choice())
 
-    @app.post("/new-kb", dependencies=[Depends(signed_in)])
+    @above_kbs.post("/new-kb", dependencies=[Depends(signed_in)])
     async def kb_new_submit(request: Request) -> Response:
         data = await request.form()
-        form = {name: str(data.get(name, "")).strip() for name in _FORM_FIELDS}
+        form = {name: str(data.get(name, default)).strip()
+                for name, default in new_kb.items()}
         choice = _posted_choice(data)
-        remote = form["kind"] == "remote"
 
-        def create() -> None:
-            if remote:
-                home.new(form["kb"], title=form["title"] or None,
-                         description=form["description"], remote=form["remote"] or None,
-                         remote_kb=form["remote_kb"] or None,
-                         token_env=form["token_env"] or None)
-                return
+        def create() -> str:
+            project = _typed_project(form["project"])
+            if only_project is not None and project != only_project:
+                raise InvalidRequest(f"this console works on project {only_project} only",
+                                     {"project": project})
+            home = Home(root, project)
             provider_id, model_id, endpoint = _chosen(choice)
             home.new(form["kb"], title=form["title"] or None, description=form["description"],
                      provider_id=provider_id, model_profile_id=model_id, endpoint=endpoint,
                      chunk=_chunk_settings(choice))
+            return _kb_url(home, form["kb"])
 
         try:
-            await run_in_threadpool(create)
+            url = await run_in_threadpool(create)
         except SmartRAGError as exc:
             return new_kb_page(request, form, choice, exc, exc.status)
-        return RedirectResponse(f"/kbs/{quote(form['kb'])}?created=1", status_code=303)
+        return RedirectResponse(f"{url}?created=1", status_code=303)
 
-    @app.get("/kbs/{kb_id}", dependencies=[Depends(signed_in)])
+    @app.get("/projects/{project}/kbs/{kb_id}", dependencies=[Depends(signed_in)])
     def kb_detail(request: Request, kb_id: str, created: str | None = None,
                   saved: str | None = None, edit: str | None = None,
                   add: str | None = None, added: str | None = None,
                   edit_source: str | None = None, updated: str | None = None,
                   removed: str | None = None,
                   view_attributes: str | None = None, page: int | None = None,
-                  size: int | None = None) -> Response:
-        return existing_kb_page(request, kb_id, created=created is not None, saved=saved,
+                  size: int | None = None, home: Home = in_project) -> Response:
+        return existing_kb_page(request, home, kb_id, created=created is not None, saved=saved,
                                 editing=edit, adding=add == "source", added_source=added,
                                 added_warnings=[], editing_source=edit_source,
                                 updated_source=updated, removed_source=removed,
                                 viewing_attributes=view_attributes, history_page=page,
                                 history_size=size)
 
-    def unindexed_source(kb_id: str, source_id: str) -> None:
-        """The console changes a source only before its first indexing."""
-        view = next((s for s in list_sources(home, kb_id).sources
-                     if s.id == source_id), None)
-        if view is None:
-            raise NotFound(f"kb {kb_id!r} has no source {source_id!r}",
-                           {"kb": kb_id, "source": source_id})
-        if view.documents:
-            raise InvalidRequest(f"source {source_id!r} has documents in the index; the "
-                                 "console changes a source only before its first indexing",
-                                 {"kb": kb_id, "source": source_id})
-
-    @app.post("/kbs/{kb_id}/sources/{source_id}/types", dependencies=[Depends(signed_in)])
-    async def kb_source_types_submit(request: Request, kb_id: str, source_id: str) -> Response:
+    @app.post("/projects/{project}/kbs/{kb_id}/sources/{source_id}/types",
+              dependencies=[Depends(signed_in)])
+    async def kb_source_types_submit(request: Request, kb_id: str, source_id: str,
+                                     home: Home = in_project) -> Response:
         types = [str(value) for value in (await request.form()).getlist("types")]
 
         def save() -> None:
-            unindexed_source(kb_id, source_id)
             include, exclude = type_patterns(types)
             update_source(home, kb_id, source_id, include=include, exclude=exclude)
 
         try:
             await run_in_threadpool(save)
         except SmartRAGError as exc:
-            return existing_kb_page(request, kb_id, exc.status, editing_source=source_id,
+            return existing_kb_page(request, home, kb_id, exc.status, editing_source=source_id,
                                     chosen_types=types, source_error=exc)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}?updated={quote(source_id)}"
+        return RedirectResponse(f"{_kb_url(home, kb_id)}?updated={quote(source_id)}"
                                 "#topic-sources", status_code=303)
 
-    @app.post("/kbs/{kb_id}/sources/{source_id}/remove", dependencies=[Depends(signed_in)])
-    async def kb_source_remove_submit(request: Request, kb_id: str, source_id: str) -> Response:
+    @app.post("/projects/{project}/kbs/{kb_id}/sources/{source_id}/remove",
+              dependencies=[Depends(signed_in)])
+    async def kb_source_remove_submit(request: Request, kb_id: str, source_id: str,
+                                      home: Home = in_project) -> Response:
         def remove() -> None:
-            unindexed_source(kb_id, source_id)
             remove_source(home, kb_id, source_id)
 
         try:
             await run_in_threadpool(remove)
         except SmartRAGError as exc:
-            return existing_kb_page(request, kb_id, exc.status, list_error=exc)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}?removed={quote(source_id)}"
+            return existing_kb_page(request, home, kb_id, exc.status, list_error=exc)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}?removed={quote(source_id)}"
                                 "#topic-sources", status_code=303)
 
-    @app.post("/kbs/{kb_id}/sources", dependencies=[Depends(signed_in)])
-    async def kb_source_submit(request: Request, kb_id: str) -> Response:
+    @app.post("/projects/{project}/kbs/{kb_id}/sources", dependencies=[Depends(signed_in)])
+    async def kb_source_submit(request: Request, kb_id: str, home: Home = in_project) -> Response:
         data = await request.form()
         add: dict[str, Any] = {"source_id": str(data.get("source_id", "")).strip(),
                                "path": str(data.get("path", "")).strip(),
@@ -579,28 +635,29 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
                     raise InvalidRequest("choose a folder")
                 added = await run_in_threadpool(save)
             except SmartRAGError as exc:
-                return existing_kb_page(request, kb_id, exc.status, adding=True, add=add,
+                return existing_kb_page(request, home, kb_id, exc.status, adding=True, add=add,
                                         folder=browse(add["path"] or None), source_error=exc)
             if added.warnings:
-                return existing_kb_page(request, kb_id, added_source=added.source.id,
+                return existing_kb_page(request, home, kb_id, added_source=added.source.id,
                                         added_warnings=added.warnings)
-            return RedirectResponse(f"/kbs/{quote(kb_id)}?added={quote(added.source.id)}"
+            return RedirectResponse(f"{_kb_url(home, kb_id)}?added={quote(added.source.id)}"
                                     "#topic-sources", status_code=303)
-        return existing_kb_page(request, kb_id, adding=True, add=add, folder=folder)
+        return existing_kb_page(request, home, kb_id, adding=True, add=add, folder=folder)
 
-    @app.post("/kbs/{kb_id}/basic", dependencies=[Depends(signed_in)])
+    @app.post("/projects/{project}/kbs/{kb_id}/basic", dependencies=[Depends(signed_in)])
     def kb_basic_submit(request: Request, kb_id: str, title: str = Form(""),
-                        description: str = Form("")) -> Response:
+                        description: str = Form(""), home: Home = in_project) -> Response:
         try:
             home.set(kb_id, title=title, description=description)
         except SmartRAGError as exc:
-            return existing_kb_page(request, kb_id, exc.status, editing="basic",
+            return existing_kb_page(request, home, kb_id, exc.status, editing="basic",
                                     basic={"title": title, "description": description},
                                     basic_error=exc)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}?saved=basic", status_code=303)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}?saved=basic", status_code=303)
 
-    @app.post("/kbs/{kb_id}/embedding", dependencies=[Depends(signed_in)])
-    async def kb_embedding_submit(request: Request, kb_id: str) -> Response:
+    @app.post("/projects/{project}/kbs/{kb_id}/embedding", dependencies=[Depends(signed_in)])
+    async def kb_embedding_submit(request: Request, kb_id: str,
+                                  home: Home = in_project) -> Response:
         choice = _posted_choice(await request.form())
 
         def save() -> None:
@@ -611,13 +668,13 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
         try:
             await run_in_threadpool(save)
         except SmartRAGError as exc:
-            return existing_kb_page(request, kb_id, exc.status, choice=choice,
+            return existing_kb_page(request, home, kb_id, exc.status, choice=choice,
                                     embedding_error=exc)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}?saved=embedding#topic-provider",
+        return RedirectResponse(f"{_kb_url(home, kb_id)}?saved=embedding#topic-provider",
                                 status_code=303)
 
-    @app.post("/kbs/{kb_id}/chunk", dependencies=[Depends(signed_in)])
-    async def kb_chunk_submit(request: Request, kb_id: str) -> Response:
+    @app.post("/projects/{project}/kbs/{kb_id}/chunk", dependencies=[Depends(signed_in)])
+    async def kb_chunk_submit(request: Request, kb_id: str, home: Home = in_project) -> Response:
         data = await request.form()
         values = {field: str(data.get(field, "")).strip() for field in _CHUNK_FIELDS}
 
@@ -627,11 +684,11 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
         try:
             await run_in_threadpool(save)
         except SmartRAGError as exc:
-            return existing_kb_page(request, kb_id, exc.status, chunk_values=values,
+            return existing_kb_page(request, home, kb_id, exc.status, chunk_values=values,
                                     chunk_error=exc)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}?saved=chunk#topic-chunk", status_code=303)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}?saved=chunk#topic-chunk", status_code=303)
 
-    async def start_task(request: Request, kb_id: str, build: bool) -> Response:
+    async def start_task(request: Request, home: Home, kb_id: str, build: bool) -> Response:
         try:
             config = home.load(kb_id)
             if config.kind != "local":
@@ -639,44 +696,46 @@ def create_console_app(home: Home, *, token: str, port: int) -> FastAPI:
                                      {"kb": kb_id})
             has_index = bool((status := home.status(kb_id)).index and status.index.exists)
             kind: Kind = ("rebuild" if has_index else "new") if build else "update"
-            jobs.start(kb_id, kind)
+            jobs.start(home, kb_id, kind)
         except SmartRAGError as exc:
-            return existing_kb_page(request, kb_id, exc.status, index_error=exc)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}#topic-index", status_code=303)
+            return existing_kb_page(request, home, kb_id, exc.status, index_error=exc)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}#topic-index", status_code=303)
 
-    @app.post("/kbs/{kb_id}/index/build", dependencies=[Depends(signed_in)])
-    async def index_build(request: Request, kb_id: str) -> Response:
-        return await start_task(request, kb_id, build=True)
+    @app.post("/projects/{project}/kbs/{kb_id}/index/build", dependencies=[Depends(signed_in)])
+    async def index_build(request: Request, kb_id: str, home: Home = in_project) -> Response:
+        return await start_task(request, home, kb_id, build=True)
 
-    @app.post("/kbs/{kb_id}/index/update", dependencies=[Depends(signed_in)])
-    async def index_update(request: Request, kb_id: str) -> Response:
-        return await start_task(request, kb_id, build=False)
+    @app.post("/projects/{project}/kbs/{kb_id}/index/update", dependencies=[Depends(signed_in)])
+    async def index_update(request: Request, kb_id: str, home: Home = in_project) -> Response:
+        return await start_task(request, home, kb_id, build=False)
 
-    @app.post("/kbs/{kb_id}/index/cancel", dependencies=[Depends(signed_in)])
-    def index_cancel(kb_id: str) -> Response:
-        jobs.cancel(kb_id)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}#topic-index", status_code=303)
+    @app.post("/projects/{project}/kbs/{kb_id}/index/cancel", dependencies=[Depends(signed_in)])
+    def index_cancel(kb_id: str, home: Home = in_project) -> Response:
+        jobs.cancel(home, kb_id)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}#topic-index", status_code=303)
 
-    @app.post("/kbs/{kb_id}/index/pause", dependencies=[Depends(signed_in)])
-    def index_pause(kb_id: str) -> Response:
-        jobs.set_paused(kb_id, True)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}#topic-index", status_code=303)
+    @app.post("/projects/{project}/kbs/{kb_id}/index/pause", dependencies=[Depends(signed_in)])
+    def index_pause(kb_id: str, home: Home = in_project) -> Response:
+        jobs.set_paused(home, kb_id, True)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}#topic-index", status_code=303)
 
-    @app.post("/kbs/{kb_id}/index/resume", dependencies=[Depends(signed_in)])
-    def index_resume(kb_id: str) -> Response:
-        jobs.set_paused(kb_id, False)
-        return RedirectResponse(f"/kbs/{quote(kb_id)}#topic-index", status_code=303)
+    @app.post("/projects/{project}/kbs/{kb_id}/index/resume", dependencies=[Depends(signed_in)])
+    def index_resume(kb_id: str, home: Home = in_project) -> Response:
+        jobs.set_paused(home, kb_id, False)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}#topic-index", status_code=303)
 
-    @app.get("/kbs/{kb_id}/index/status", dependencies=[Depends(signed_in)])
-    def index_status(kb_id: str) -> Response:
-        job = jobs.current(kb_id)
+    @app.get("/projects/{project}/kbs/{kb_id}/index/status", dependencies=[Depends(signed_in)])
+    def index_status(kb_id: str, home: Home = in_project) -> Response:
+        job = jobs.current(home, kb_id)
         return JSONResponse(_job_view(job.snapshot()) if job else {"running": False})
 
-    @app.get("/settings", dependencies=[Depends(signed_in)])
+    @above_kbs.get("/settings", dependencies=[Depends(signed_in)])
     def settings_page(request: Request) -> Response:
-        return page(request, "settings.html", active="settings", home=str(home.root),
-                    home_exists=home.root.is_dir())
+        return page(request, "settings.html", active="settings", home=str(root),
+                    home_exists=root.is_dir())
 
+    if not kb_pages_only:
+        app.include_router(above_kbs)
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="static")
     app.add_middleware(ConsoleGuard, token=token, sessions=sessions, cookie=cookie)
     return app

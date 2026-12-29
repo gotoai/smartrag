@@ -24,13 +24,13 @@ from smartrag.core.util.tokens import estimate_tokens
 def endpoint():
     """A local OpenAI-compatible endpoint that records each request's Authorization header
     and body. `require` makes it answer 401 to any other key, as OumiGo's router does;
-    `fail` lists statuses to answer, in turn, before succeeding; `dims` sets the vector
+    `fail` lists statuses to answer, in turn, before succeeding, with the error `code`; `dims` sets the vector
     length; `max_inputs` answers 429 to bigger requests; `echo` makes each vector start
     with its text's length; `usage` counts each text's characters as its tokens."""
     seen: list[str | None] = []
     bodies: list[dict] = []
     state: dict = {"require": None, "fail": [], "retry_after": None, "dims": 2,
-                   "max_inputs": None, "echo": False, "usage": False}
+                   "max_inputs": None, "echo": False, "usage": False, "code": None}
 
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, status: int, body: object, headers: dict | None = None) -> None:
@@ -59,7 +59,8 @@ def endpoint():
                 status = state["fail"].pop(0)
                 extra = ({"Retry-After": state["retry_after"]} if state["retry_after"]
                          else None)
-                self._reply(status, {"error": {"message": f"status {status}"}}, extra)
+                self._reply(status, {"error": {"message": f"status {status}",
+                                               "code": state["code"]}}, extra)
                 return
             if self.path.endswith("/embed"):  # Cohere's native API
                 self._reply(200, {"id": "e", "embeddings": {"float": [
@@ -104,25 +105,20 @@ def test_the_first_wave_is_in_the_catalog():
     assert set(providers) == {"gotoai", "voyage_ai", "openai", "google_gemini", "cohere",
                               "mistral", "custom"}
     assert set(providers["gotoai"].models) == {
-        "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@8k", "harrier-oss-v1-0.6b@32k"}
+        "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@32k"}
     listed = {p.provider_id: p for p in provider_list().providers}
     assert listed["openai"].api_key_env == "OPENAI_API_KEY"
     assert listed["gotoai"].base_url == "https://embed.api.gotoai.com/v1"
-    assert listed["gotoai"].url_override and not listed["openai"].url_override
     assert listed["cohere"].api_key_env == "COHERE_API_KEY"
 
 
-def test_profiles_of_one_model_share_a_vector_space():
-    eight = resolve(EmbeddingConfig(provider_id="gotoai",
-                                    model_profile_id="harrier-oss-v1-0.6b@8k"))
-    long = resolve(EmbeddingConfig(provider_id="gotoai",
-                                   model_profile_id="harrier-oss-v1-0.6b@32k"))
+def test_a_mirror_is_in_its_vendor_model_s_vector_space():
+    harrier = resolve(EmbeddingConfig(provider_id="gotoai",
+                                      model_profile_id="harrier-oss-v1-0.6b@32k"))
     ruri = resolve(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k"))
-    assert eight.space == long.space
-    assert eight.space.key == "microsoft/harrier-oss-v1-0.6b|1024|field:input_type"
-    assert ruri.space != eight.space
-    # Mirrors of the vendor repos: named after the mirror, in the vendor model's space.
-    assert eight.model_canonical_name == "GotoAI-Inc/harrier-oss-v1-0.6b-mirror"
+    assert harrier.space.key == "microsoft/harrier-oss-v1-0.6b|1024|field:input_type"
+    assert ruri.space != harrier.space
+    assert harrier.model_canonical_name == "GotoAI-Inc/harrier-oss-v1-0.6b-mirror"
     assert ruri.space.key == "cl-nagoya/ruri-v3-310m|768|field:input_type"
 
 
@@ -147,9 +143,15 @@ def test_defaults_come_from_the_catalog():
     assert spec.space.key == "@openai/text-embedding-3-small|1536|none"
     gotoai = resolve(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k"))
     assert gotoai.base_url == "https://embed.api.gotoai.com/v1"
-    own = resolve(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k",
-                                  base_url="${GOTOAI_EMBED_BASE_URL}"))
-    assert own.base_url == "${GOTOAI_EMBED_BASE_URL}"
+    assert gotoai.api_key == "${GOTOAI_EMBED_API_KEY}"
+
+
+def test_a_model_on_ones_own_endpoint_can_share_gotoai_s_space():
+    gotoai = resolve(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k"))
+    own = resolve(_custom("http://127.0.0.1:9000/v1", dialect="openai_input_type",
+                          model_canonical_name="GotoAI-Inc/ruri-v3-310m-mirror",
+                          model_embedding_compatibility_id="cl-nagoya/ruri-v3-310m",
+                          dimensions=768, max_input_tokens=8192))
     assert own.space == gotoai.space
 
 
@@ -158,6 +160,10 @@ def test_defaults_come_from_the_catalog():
     ({"provider_id": "openai", "model_profile_id": "gpt-5"}, "has no model 'gpt-5'"),
     ({"provider_id": "openai", "model_profile_id": "text-embedding-3-small",
       "base_url": "https://evil.example/v1"}, "fixed URL"),
+    ({"provider_id": "gotoai", "model_profile_id": "ruri-v3-310m@8k",
+      "base_url": "http://127.0.0.1:9000/v1"}, "fixed URL.*provider 'custom'"),
+    ({"provider_id": "gotoai", "model_profile_id": "ruri-v3-310m@8k", "batch_size": 129},
+     "limit of 128 inputs"),
     ({"provider_id": "voyage_ai", "model_profile_id": "voyage-4", "dimensions": 300},
      "cannot return 300"),
     ({"provider_id": "voyage_ai", "model_profile_id": "voyage-4", "batch_size": 1001},
@@ -244,6 +250,9 @@ def test_a_cloud_provider_without_its_key_sends_nothing():
     config = EmbeddingConfig(provider_id="voyage_ai", model_profile_id="voyage-4")
     with pytest.raises(ConfigError, match=r"\$\{VOYAGE_API_KEY\} is empty or not set"):
         open_embedder(config, environ={"VOYAGE_API_KEY": " "})
+    config = EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k")
+    with pytest.raises(ConfigError, match=r"\$\{GOTOAI_EMBED_API_KEY\} is empty or not set"):
+        open_embedder(config, environ={})
 
 
 def test_a_long_server_message_is_kept_whole():
@@ -253,10 +262,8 @@ def test_a_long_server_message_is_kept_whole():
 
 
 def test_an_unset_base_url_variable_is_a_config_error():
-    with pytest.raises(ConfigError, match="GOTOAI_EMBED_BASE_URL"):
-        open_embedder(EmbeddingConfig(provider_id="gotoai", model_profile_id="ruri-v3-310m@8k",
-                                      base_url="${GOTOAI_EMBED_BASE_URL}"),
-                      environ={})
+    with pytest.raises(ConfigError, match="MY_EMBED_URL"):
+        open_embedder(_custom("${MY_EMBED_URL}"), environ={})
 
 
 # --- adapting to rate limits ---------------------------------------------------------
@@ -296,6 +303,17 @@ def test_without_retry_after_the_backoff_doubles_within_a_budget(endpoint, slept
     slept.clear()
     embedder.embed(["a"], "document")
     assert slept == [transport.MIN_WAIT]  # `Retry-After: 0` still pauses
+
+
+@pytest.mark.parametrize("adaptive", [True, False])
+def test_no_credit_left_stops_at_once(endpoint, slept, adaptive):
+    url, _seen, bodies, state = endpoint
+    state.update(fail=[429] * 5, code="insufficient_quota", retry_after="5")
+    embedder = open_embedder(_custom(url), environ={}, adaptive=adaptive)
+    with pytest.raises(EmbedderUnavailable, match="HTTP 429: status 429") as caught:
+        embedder.embed(["a", "b"], "document")
+    assert caught.value.details["kind"] == "insufficient_quota"
+    assert len(bodies) == 1 and slept == []
 
 
 def test_a_request_refused_for_a_minute_is_split_and_later_batches_stay_small(

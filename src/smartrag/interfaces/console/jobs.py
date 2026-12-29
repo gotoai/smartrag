@@ -1,8 +1,8 @@
 """Index tasks started from the console: `kb sync` (新規, 更新) and `kb reindex`
 (再作成), each in a spawned child process so the console keeps answering.
 
-* One task per kb: `serve` keeps a list of the running ones, and the kb's lock covers a
-  `smartrag run` started elsewhere.
+* One task per kb: `serve` keeps a list of the running ones, of every project, and the
+  kb's lock covers a `smartrag run` started elsewhere.
 * Progress: the child passes the run's progress events through a queue; `serve` keeps the
   latest state for the page, which asks for it every 10 seconds.
 * 中止: the child turns a stop request into the interrupt Ctrl-C gives the CLI, so the run
@@ -48,6 +48,7 @@ progress line does: a resumed run races through unchanged files first."""
 
 @dataclass
 class Job:
+    project: int
     kb: str
     kind: Kind
     started: datetime
@@ -127,17 +128,17 @@ class Job:
 
 
 class Jobs:
-    def __init__(self, home: Home) -> None:
-        self.home = home
-        self.running: dict[str, Job] = {}
+    def __init__(self) -> None:
+        self.running: dict[tuple[int, str], Job] = {}
+        """By project and kb: two projects may each have a kb of the same id."""
 
-    def current(self, kb_id: str) -> Job | None:
-        return self.running.get(kb_id)
+    def current(self, home: Home, kb_id: str) -> Job | None:
+        return self.running.get((home.project, kb_id))
 
-    def start(self, kb_id: str, kind: Kind) -> Job:
-        if kb_id in self.running:
+    def start(self, home: Home, kb_id: str, kind: Kind) -> Job:
+        if (home.project, kb_id) in self.running:
             raise KbLocked(f"kb {kb_id!r} already has a task running", {"kb": kb_id})
-        holder = read_lock(self.home.kb_dir(kb_id))
+        holder = read_lock(home.kb_dir(kb_id))
         if holder is not None and not holder.stale:
             who = f"pid {holder.pid}" if holder.pid else "another process"
             what = f" ({holder.command})" if holder.command else ""
@@ -149,19 +150,20 @@ class Jobs:
         pause = context.Event()
         # Not a daemon: a run with embedding parallelism starts worker processes of its
         # own, which a daemon may not. It still ends with `serve` (see `_interrupt_when`).
-        process = context.Process(target=run_task, name=f"smartrag-{kind}-{kb_id}",
-                                  args=(str(self.home.root), self.home.project, kb_id, kind, events, stop,
-                                        pause),
+        process = context.Process(target=run_task, name=f"smartrag-{kind}-{home.project}-{kb_id}",
+                                  args=(str(home.root), home.project, kb_id, kind, events,
+                                        stop, pause),
                                   daemon=False)
         process.start()
-        job = Job(kb=kb_id, kind=kind, started=datetime.now(timezone.utc), process=process,
-                  events=events, stop=stop, pause=pause)
-        self.running[kb_id] = job
+        job = Job(project=home.project, kb=kb_id, kind=kind,
+                  started=datetime.now(timezone.utc), process=process, events=events,
+                  stop=stop, pause=pause)
+        self.running[home.project, kb_id] = job
         asyncio.get_running_loop().create_task(self._follow(job))
         return job
 
-    def cancel(self, kb_id: str) -> bool:
-        job = self.running.get(kb_id)
+    def cancel(self, home: Home, kb_id: str) -> bool:
+        job = self.running.get((home.project, kb_id))
         if job is None:
             return False
         job.stopping = True
@@ -169,9 +171,9 @@ class Jobs:
         job.pause.clear()
         return True
 
-    def set_paused(self, kb_id: str, paused: bool) -> bool:
+    def set_paused(self, home: Home, kb_id: str, paused: bool) -> bool:
         """Ask the task to pause between documents, or to go on."""
-        job = self.running.get(kb_id)
+        job = self.running.get((home.project, kb_id))
         if job is None or job.stopping:
             return False
         job.pausing = paused
@@ -192,7 +194,7 @@ class Jobs:
                 break
             await asyncio.sleep(_POLL)
         job.process.join(timeout=5)
-        self.running.pop(job.kb, None)
+        self.running.pop((job.project, job.kb), None)
 
     @staticmethod
     def _drain(job: Job) -> None:
@@ -224,9 +226,6 @@ def run_task(home_root: str, project: int, kb_id: str, kind: Kind, events: Any, 
     from smartrag.core.operations import reindex, sync_kb
 
     signal.signal(signal.SIGINT, _interrupt_once())
-    parent = multiprocessing.parent_process()
-    threading.Thread(target=_interrupt_when, args=(stop, parent), name="stop-request",
-                     daemon=True).start()
     home = Home(Path(home_root), project)
     operation = "reindex" if kind == "rebuild" else "sync"
     started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -248,6 +247,10 @@ def run_task(home_root: str, project: int, kb_id: str, kind: Kind, events: Any, 
         events.put({"event": "resumed"})
 
     try:
+        # Inside the try: 中止 may already have been asked while this process started.
+        threading.Thread(target=_interrupt_when,
+                         args=(stop, multiprocessing.parent_process()), name="stop-request",
+                         daemon=True).start()
         if kind == "rebuild":
             reindex(home, kb_id, progress=progress, gate=gate)
         else:

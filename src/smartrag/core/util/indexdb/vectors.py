@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -211,10 +213,21 @@ def _ends(parts: list[Partition]) -> Iterator[tuple[Partition, int | None]]:
 
 
 def _save(path: Path, array: np.ndarray) -> None:
-    tmp = path.with_name(f".{path.name}-{os.getpid()}.tmp")
-    with tmp.open("wb") as handle:
+    with _replacing(path) as tmp, tmp.open("wb") as handle:
         np.save(handle, array)
-    os.replace(tmp, path)
+
+
+@contextmanager
+def _replacing(path: Path) -> Iterator[Path]:
+    """A new file to write, which then takes the place of `path`. Its name is its own, so
+    two writers never share one."""
+    tmp = path.with_name(f".{path.name}-{secrets.token_hex(8)}.tmp")
+    try:
+        yield tmp
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _read_list(folder: Path) -> dict | None:
@@ -223,6 +236,14 @@ def _read_list(folder: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) and data.get("schema") == _CACHE_SCHEMA else None
+
+
+def _load(ids_path: Path, matrix_path: Path) -> _Loaded | None:
+    """A partition's files; None without them, a writer having removed them included."""
+    try:
+        return _Loaded(np.load(ids_path), np.load(matrix_path, mmap_mode="r"))
+    except (OSError, ValueError):
+        return None
 
 
 def _open(folder: Path, data: dict) -> VectorCache:
@@ -239,22 +260,19 @@ def refresh_vectors(store: SqliteIndex, cache_dir: Path, space: str, *,
     """Bring the cache up to date with the index: rebuild the partitions whose chunks
     changed, then list them. `prune` (writers, under the kb lock) also removes files no
     longer listed."""
-    with _snapshot(store):
+    with store.snapshot(), _refreshing(cache_dir):
         return _refresh(store, cache_dir, space, prune)
 
 
-@contextmanager
-def _snapshot(store: SqliteIndex) -> Iterator[None]:
-    """One read transaction, so the signatures and the vectors come from the same state of
-    the index even while a sync commits (WAL)."""
-    if store.db.in_transaction:
-        yield
-        return
-    store.db.execute("BEGIN")
-    try:
-        yield
-    finally:
-        store.db.execute("ROLLBACK")
+_locks: dict[Path, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _refreshing(cache_dir: Path) -> threading.Lock:
+    """Held by the one thread of this process that refreshes a kb's cache: the others wait
+    for its partitions instead of each building them, which needs their full size in memory."""
+    with _locks_guard:
+        return _locks.setdefault(cache_dir, threading.Lock())
 
 
 def _refresh(store: SqliteIndex, cache_dir: Path, space: str, prune: bool) -> VectorCache:
@@ -274,8 +292,9 @@ def _refresh(store: SqliteIndex, cache_dir: Path, space: str, prune: bool) -> Ve
     dimensions = 0
     for part, end in _ends(parts):
         matrix_path, ids_path = folder / f"{part.stem}.npy", folder / f"{part.stem}.ids.npy"
-        if writable and matrix_path.is_file() and ids_path.is_file():
-            loaded.append(_Loaded(np.load(ids_path), np.load(matrix_path, mmap_mode="r")))
+        held = _load(ids_path, matrix_path)
+        if held is not None:
+            loaded.append(held)
         else:
             built = _build(store, part.start, end, part.rows)
             if writable:
@@ -293,9 +312,8 @@ def _refresh(store: SqliteIndex, cache_dir: Path, space: str, prune: bool) -> Ve
                    "parts": [{"start": p.start, "rows": p.rows, "signature": p.signature}
                              for p in parts]}
         try:
-            tmp = folder / f".{_LIST}-{os.getpid()}.tmp"
-            tmp.write_text(json.dumps(listing), encoding="utf-8")
-            os.replace(tmp, folder / _LIST)
+            with _replacing(folder / _LIST) as tmp:
+                tmp.write_text(json.dumps(listing), encoding="utf-8")
             if prune:
                 _prune(cache_dir, {f"{p.stem}{suffix}" for p in parts
                                    for suffix in (".npy", ".ids.npy")})

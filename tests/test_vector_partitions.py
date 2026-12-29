@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -206,3 +208,38 @@ def test_an_unwritable_cache_is_built_in_memory(store, tmp_path):
     blocked = tmp_path / "blocked"
     blocked.write_text("a file where the cache folder would be")
     assert load_vectors(store, blocked, SPACE).rows == 3
+
+
+def test_threads_that_need_a_partition_build_it_once(store, tmp_path, monkeypatch):
+    _add(store, "a", 20)
+    built = _builds(monkeypatch)
+    together = threading.Barrier(6)
+
+    def top(_):
+        own = SqliteIndex.open(tmp_path / "index.db", readonly=True)
+        try:
+            together.wait(timeout=20)
+            return load_vectors(own, tmp_path / "cache", SPACE).top(_unit(), 5)
+        finally:
+            own.close()
+
+    with ThreadPoolExecutor(6) as threads:
+        found = list(threads.map(top, range(6)))
+    assert built == [0] and found == [_brute(store, _unit(), 5)] * 6
+    assert not list((tmp_path / "cache" / "vectors").glob(".*.tmp"))
+
+
+def test_a_file_removed_by_a_writer_meanwhile_is_built_again(store, tmp_path, monkeypatch):
+    _add(store, "a", 4)
+    refresh_vectors(store, tmp_path / "cache", SPACE)
+    for path in (tmp_path / "cache" / "vectors").glob("part-*[0-9a-f].npy"):
+        path.unlink()
+    built = _builds(monkeypatch)
+    assert load_vectors(store, tmp_path / "cache", SPACE).top(_unit(), 3) == \
+        _brute(store, _unit(), 3)
+    assert built == [0]
+
+
+def _unit():
+    vector = np.arange(1, DIM + 1, dtype=np.float32)
+    return vector / np.linalg.norm(vector)

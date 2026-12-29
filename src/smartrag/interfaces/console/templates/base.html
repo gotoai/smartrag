@@ -9,12 +9,12 @@
 </head>
 <body>
 <header class="titlebar">
-  {% if standalone %}
+  {% if standalone or kb_pages_only %}
   <span class="brand">Smart RAG <span class="version">{{ version }}</span></span>
   {% else %}
   <a class="brand" href="/">Smart RAG <span class="version">{{ version }}</span></a>
   {% endif %}
-  {% if signed_in %}
+  {% if signed_in and not kb_pages_only %}
   <form method="post" action="/sign-out"><button class="plain" type="submit">ログアウト</button></form>
   {% endif %}
 </header>

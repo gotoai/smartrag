@@ -14,7 +14,7 @@ library's `SmartRAGError`s; `smartrag.interfaces.agent.errors` turns them into w
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -87,16 +87,10 @@ def _moment(value: str | None, name: str) -> datetime | None:
 
 
 class AgentService:
-    def __init__(self, home: Home, allow: Collection[str] | None = None,
-                 embedders: QueryEmbedders | None = None) -> None:
+    def __init__(self, home: Home, embedders: QueryEmbedders | None = None) -> None:
         self.home = home
-        self.catalog = AgentCatalog(home, allow)
+        self.catalog = AgentCatalog(home)
         self.embedders = embedders or QueryEmbedders()
-
-    @property
-    def visible(self) -> tuple[str, ...]:
-        """The kbs offered since startup: the server instructions and the `kb_id` enum."""
-        return self.catalog.visible
 
     def list_kbs(self) -> AgentKbList:
         return AgentKbList(kbs=self.catalog.kbs())

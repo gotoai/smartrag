@@ -40,6 +40,7 @@ import secrets
 import sqlite3
 from array import array
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -324,6 +325,23 @@ class SqliteIndex:
 
     def close(self) -> None:
         self.db.close()
+
+    def pin(self) -> None:
+        """From here to `close`, every query sees the same state of the index, also while a
+        sync commits (WAL): what one query finds, the next can still read."""
+        self.db.execute("BEGIN")
+
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """As `pin`, for the block only; nothing to do when already pinned."""
+        if self.db.in_transaction:
+            yield
+            return
+        self.db.execute("BEGIN")
+        try:
+            yield
+        finally:
+            self.db.execute("ROLLBACK")
 
     def checkpoint(self) -> None:
         """Fold the write-ahead log into the database file, leaving the log empty."""

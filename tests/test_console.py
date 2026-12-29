@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import socket
 from datetime import datetime, timezone
 
@@ -43,7 +44,7 @@ def _empty_index(home, kb_id):
 
 
 def _client(home, **kwargs):
-    return TestClient(create_console_app(home, token=TOKEN, port=PORT, **kwargs),
+    return TestClient(create_console_app(home.root, token=TOKEN, port=PORT, **kwargs),
                       base_url=BASE, follow_redirects=False)
 
 
@@ -123,6 +124,77 @@ def test_sign_out_ends_the_session(signed_in):
     assert signed_in.get("/kbs").status_code == 401
 
 
+# --- the pages of single kbs only ---------------------------------------------------
+
+
+KB = "/projects/0/kbs/legal"
+
+
+@pytest.fixture
+def kb_only(home):
+    with _client(home, kb_pages_only=True) as client:
+        yield client
+
+
+def _targets(page: str) -> set[str]:
+    """Where a page's links and forms lead."""
+    return set(re.findall(r'(?:href|action|data-job-status)="([^"]*)"', page))
+
+
+def test_nothing_above_a_kb_is_served(kb_only):
+    for signed_in in (False, True):
+        for path in ("/", "/kbs", "/new-kb", "/settings"):
+            assert kb_only.get(path).status_code == 404, (signed_in, path)
+        for path in ("/new-kb", "/sign-out"):
+            assert kb_only.post(path, headers=ORIGIN, data={"kb": "x"}).status_code == 404
+        kb_only.get(f"{KB}?token={TOKEN}")
+
+
+def test_a_kbs_page_has_no_way_out(kb_only, home):
+    response = kb_only.get(f"{KB}?token={TOKEN}")
+    assert response.status_code == 303 and response.headers["location"] == KB
+    for query in ("", "?edit=basic", "?add=source", "?saved=basic"):
+        page = kb_only.get(KB + query)
+        assert page.status_code == 200 and "ログアウト" not in page.text
+        out = {target for target in _targets(page.text)
+               if not target.startswith((KB, "#", "/static/"))}
+        assert out == set(), query
+    saved = kb_only.post(f"{KB}/basic", headers=ORIGIN, data={"title": "新", "description": ""})
+    assert saved.headers["location"] == f"{KB}?saved=basic" and home.load("legal").title == "新"
+
+
+def test_an_error_page_has_no_way_out(kb_only):
+    kb_only.get(f"{KB}?token={TOKEN}")
+    page = kb_only.get("/projects/0/kbs/missing")
+    assert page.status_code == 404 and "not_found" in page.text and "ログアウト" not in page.text
+    assert all(target.startswith("/static/") for target in _targets(page.text))
+
+
+def test_the_sign_in_form_leads_back_to_the_kb(kb_only):
+    asked = kb_only.get(f"{KB}?edit=basic")
+    assert asked.status_code == 401 and f'name="back" value="{KB}"' in asked.text
+    assert _targets(asked.text) - {"/sign-in"} == {"/static/console.css"}
+    wrong = kb_only.post("/sign-in", headers=ORIGIN, data={"token": "nope", "back": KB})
+    assert wrong.status_code == 401 and f'name="back" value="{KB}"' in wrong.text
+    right = kb_only.post("/sign-in", headers=ORIGIN, data={"token": TOKEN, "back": KB})
+    assert right.status_code == 303 and right.headers["location"] == KB
+    assert kb_only.get(KB).status_code == 200
+
+
+@pytest.mark.parametrize("back", ["", "/kbs", "http://evil.example/", "//evil.example",
+                                  "//evil.example/projects/0/kbs/legal"])
+def test_the_sign_in_form_leads_nowhere_else(kb_only, back):
+    response = kb_only.post("/sign-in", headers=ORIGIN, data={"token": TOKEN, "back": back})
+    assert response.status_code == 200 and "ログインしました" in response.text
+    assert kb_only.get(KB).status_code == 200
+
+
+def test_without_the_option_the_sign_in_form_is_as_it_was(console):
+    assert 'name="back"' not in console.get(KB).text
+    response = console.post("/sign-in", headers=ORIGIN, data={"token": TOKEN, "back": KB})
+    assert response.headers["location"] == "/kbs"
+
+
 # --- the guard ----------------------------------------------------------------------
 
 
@@ -147,7 +219,7 @@ def test_through_a_tunnel_the_origin_follows_the_host(signed_in):
 def test_a_change_needs_the_consoles_own_origin(signed_in, home, origin):
     headers = {} if origin is None else {"Origin": origin}
     assert signed_in.post("/sign-out", headers=headers).status_code == 403
-    assert signed_in.post("/new-kb", data={"kb": "x", "kind": "local"},
+    assert signed_in.post("/new-kb", data={"kb": "x"},
                           headers=headers).status_code == 403
     assert not home.kb_dir("x").exists()
     assert signed_in.get("/kbs").status_code == 200
@@ -184,8 +256,8 @@ def test_the_kbs_page_shows_each_kbs_state(signed_in):
     page = signed_in.get("/kbs").text
     assert ('<a class="button" href="/new-kb" target="_blank" rel="noopener">'
             '知識ベースを新規作成</a>') in page
-    assert '<a href="/kbs/legal"><code>legal</code></a>' in page
-    assert '<a href="/kbs/broken">' not in page
+    assert '<a href="/projects/0/kbs/legal"><code>legal</code></a>' in page
+    assert '<a href="/projects/0/kbs/broken">' not in page
     assert "<code>legal</code>" in page and "法務" in page and "ローカル" in page
     assert "status-ok\">正常" in page
     assert "status-locked\">使用中" in page and "kb sync が実行中" in page
@@ -210,6 +282,88 @@ def test_an_empty_home(tmp_path):
     assert "知識ベースはまだありません" in page
     assert "知識ベースを新規作成" in page
     assert "<table>" not in page
+
+
+def test_projects_are_named_only_when_there_is_more_than_the_default(signed_in, home):
+    assert "プロジェクト" not in signed_in.get("/kbs").text
+    (home.root / "3").mkdir()  # no kbs in it
+    assert "プロジェクト" not in signed_in.get("/kbs").text
+    Home(home.root, 10).new("hr")
+    Home(home.root, 7).new("legal", title="別の法務")
+    page = signed_in.get("/kbs").text
+    places = [page.index(text) for text in (
+        "プロジェクト 0<", '"/projects/0/kbs/legal"', "プロジェクト 7<",
+        '"/projects/7/kbs/legal"', "別の法務", "プロジェクト 10<", '"/projects/10/kbs/hr"')]
+    assert places == sorted(places) and "プロジェクト 3<" not in page
+
+
+def test_kbs_of_the_same_id_in_two_projects_stay_apart(signed_in, home, tmp_path):
+    other = Home(home.root, 7)
+    other.new("legal", title="別の法務")
+    page = signed_in.get("/projects/7/kbs/legal").text
+    assert "別の法務" in page and "<tr><th>プロジェクト</th><td>7</td></tr>" in page
+    assert '<span class="sub">プロジェクト 7</span></h1>' in page
+    assert "/projects/0/" not in page
+    url = "/projects/7/kbs/legal"
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    for path, data, location in (
+            ("basic", {"title": "七の法務", "description": "x"}, "?saved=basic"),
+            ("embedding", {"provider": "openai", "model_openai": "text-embedding-3-small"},
+             "?saved=embedding#topic-provider"),
+            ("chunk", {"chunk_target": "300", "chunk_max": "500", "chunk_min": "80"},
+             "?saved=chunk#topic-chunk"),
+            ("sources", {"source_id": "a", "path": str(docs), "types": ["pdf"]},
+             "?added=a#topic-sources"),
+            ("sources/a/types", {"types": ["markdown"]}, "?updated=a#topic-sources")):
+        response = signed_in.post(f"{url}/{path}", headers=ORIGIN, data=data)
+        assert response.status_code == 303 and response.headers["location"] == url + location
+    changed, kept = other.load("legal"), home.load("legal")
+    assert (changed.title, changed.embedding.provider_id, len(changed.sources)) == (
+        "七の法務", "openai", 1)
+    assert (kept.title, kept.embedding.provider_id, len(kept.sources)) == ("法務", "gotoai", 0)
+    assert signed_in.post(f"{url}/sources/a/remove", headers=ORIGIN).status_code == 303
+    assert other.load("legal").sources == []
+
+
+@pytest.mark.parametrize("only", [0, 7])
+def test_a_console_limited_to_one_project(home, only):
+    Home(home.root, 7).new("legal", title="別の法務")
+    Home(home.root, 7).new("hr")
+    other = 7 - only
+    with _client(home, only_project=only) as client:
+        client.get(f"/?token={TOKEN}")
+        listed = client.get("/kbs").text
+        assert f'"/projects/{only}/kbs/legal"' in listed and f"/projects/{other}/" not in listed
+        form = client.get("/new-kb").text
+        assert client.get(f"/projects/{other}/kbs/legal").status_code == 404
+        assert client.post(f"/projects/{other}/kbs/legal/basic", headers=ORIGIN,
+                           data={"title": "x"}).status_code == 404
+        created = client.post("/new-kb", headers=ORIGIN, data={"kb": "made"})
+        assert created.headers["location"] == f"/projects/{only}/kbs/made?created=1"
+        page = client.get(created.headers["location"]).text
+        refused = client.post("/new-kb", headers=ORIGIN,
+                              data={"kb": "stray", "project": str(other)})
+        assert refused.status_code == 400
+        assert f"works on project {only} only" in refused.text
+        same = client.post("/new-kb", headers=ORIGIN, data={"kb": "b", "project": str(only)})
+        assert same.status_code == 303
+    for text in (listed, form, page, refused.text):
+        assert "プロジェクト" not in text and 'name="project"' not in text
+    assert Home(home.root, only).load("made").title == "made"
+    assert not Home(home.root, other).kb_dir("stray").exists()
+
+
+@pytest.mark.parametrize("project", ["007", "-1", "x", "7.0", "９", "9" * 30, "9" * 5000, "5"])
+def test_a_project_that_does_not_exist(signed_in, home, project):
+    assert signed_in.get(f"/projects/{project}/kbs/legal").status_code == 404
+    response = signed_in.post(f"/projects/{project}/kbs/legal/index/build", headers=ORIGIN)
+    assert response.status_code == 404
+    assert [p.name for p in home.root.iterdir()] == ["0"]
+
+
+def test_a_project_page_needs_a_session(console):
+    assert console.get("/projects/x/kbs/legal").status_code == 401
 
 
 # --- 知識ベースを新規 -------------------------------------------------------------------
@@ -247,13 +401,13 @@ def test_the_provider_section_lists_the_providers_in_order(signed_in):
     assert '<input id="url-gotoai" value="https://embed.api.gotoai.com/v1" readonly>' in section
     assert '<input id="url-openai" value="https://api.openai.com/v1" readonly>' in section
     for provider, key in [("gotoai", "GOTOAI_EMBED_API_KEY"), ("voyage_ai", "VOYAGE_API_KEY"),
-                          ("openai", "OPENAI_API_KEY"), ("google_gemini", "GEMINI_API_KEY"),
+                          ("openai", "OPENAI_API_KEY"), ("google_gemini", "GOOGLE_API_KEY"),
                           ("cohere", "COHERE_API_KEY"), ("mistral", "MISTRAL_API_KEY")]:
         assert f'<input id="key-{provider}" value="${{{key}}}" readonly>' in section
     assert '<option value="ruri-v3-310m@8k" selected>ruri-v3-310m@8k（768次元）</option>' in section
     assert 'name="model_openai"' in section and "$0." not in section
     for name in ("custom_base_url", "custom_model", "custom_api_key", "custom_dimensions",
-                 "custom_max_input_tokens"):
+                 "custom_max_input_tokens", "custom_dialect"):
         assert f'name="{name}" form="kb-new"' in section
 
 
@@ -268,17 +422,16 @@ def test_css_shows_one_provider_block_per_catalog_provider(console):
 def test_creating_a_local_kb(signed_in, home, monkeypatch):
     monkeypatch.delenv("GOTOAI_EMBED_API_KEY", raising=False)
     response = signed_in.post("/new-kb", headers=ORIGIN, data={
-        "kb": "hr", "title": "人事", "description": "就業規則と賃金規程", "kind": "local",
-        "provider": "gotoai", "model_gotoai": "harrier-oss-v1-0.6b@8k",
-        "model_openai": "text-embedding-3-large", "custom_model": "ignored",
-        "remote": "https://ignored.example", "token_env": "IGNORED"})
+        "kb": "hr", "title": "人事", "description": "就業規則と賃金規程",
+        "provider": "gotoai", "model_gotoai": "harrier-oss-v1-0.6b@32k",
+        "model_openai": "text-embedding-3-large", "custom_model": "ignored"})
     assert response.status_code == 303
-    assert response.headers["location"] == "/kbs/hr?created=1"
+    assert response.headers["location"] == "/projects/0/kbs/hr?created=1"
     config = home.load("hr")
     assert config.kind == "local" and config.title == "人事"
     assert config.description == "就業規則と賃金規程"
     assert config.embedding.provider_id == "gotoai"
-    assert config.embedding.model_profile_id == "harrier-oss-v1-0.6b@8k"
+    assert config.embedding.model_profile_id == "harrier-oss-v1-0.6b@32k"
     assert config.embedding.base_url is None
     page = signed_in.get(response.headers["location"]).text
     assert "知識ベース <code>hr</code> を作成しました" in page
@@ -286,7 +439,26 @@ def test_creating_a_local_kb(signed_in, home, monkeypatch):
     assert '<h1>人事 <code class="sub">hr</code></h1>' in page
     assert "就業規則と賃金規程" in page and "<td>ローカル</td>" in page
     assert '<form id="kb-new"' not in page
-    assert "を作成しました" not in signed_in.get("/kbs/hr").text
+    assert "を作成しました" not in signed_in.get("/projects/0/kbs/hr").text
+
+
+def test_creating_a_kb_in_another_project(signed_in, home):
+    assert '<input id="project" name="project" value="0"' in signed_in.get("/new-kb").text
+    for typed, project in (("7", 7), ("８", 8), ("012", 12), ("9" * 30, 10**30 - 1)):
+        response = signed_in.post("/new-kb", headers=ORIGIN,
+                                  data={"project": typed, "kb": "legal"})
+        assert response.headers["location"] == f"/projects/{project}/kbs/legal?created=1"
+        assert Home(home.root, project).load("legal").title == "legal"
+    assert home.load("legal").title == "法務"
+
+
+@pytest.mark.parametrize("project", ["", "-1", "1.5", "x", "²", "9" * 256, "9" * 5000])
+def test_a_bad_project_keeps_the_form(signed_in, home, project):
+    response = signed_in.post("/new-kb", headers=ORIGIN,
+                              data={"project": project, "kb": "hr", "title": "人事"})
+    assert response.status_code == 400 and "non-negative integer" in response.text
+    assert 'value="人事"' in response.text and f'name="project" value="{project}"' in response.text
+    assert [p.name for p in home.root.iterdir()] == ["0"]
 
 
 def test_creating_a_kb_with_another_provider(signed_in, home):
@@ -309,9 +481,42 @@ def test_creating_a_kb_with_a_custom_endpoint(signed_in, home):
     assert embedding.base_url == "http://127.0.0.1:9000/v1"
     assert embedding.api_key == "${MY_EMBED_KEY}"
     assert (embedding.dimensions, embedding.max_input_tokens) == (1024, 8192)
-    page = signed_in.get("/kbs/own").text
+    page = signed_in.get("/projects/0/kbs/own").text
     assert '<option value="custom" selected>' in page
     assert 'value="http://127.0.0.1:9000/v1"' in page and 'value="bge-m3"' in page
+
+
+def test_the_dialect_of_a_custom_endpoint(signed_in, home):
+    fields = {"provider": "custom", "custom_model": "ruri-v3-310m@8k",
+              "custom_dimensions": "768", "custom_max_input_tokens": "8192"}
+    response = signed_in.post("/new-kb", headers=ORIGIN, data={
+        "kb": "own", "custom_dialect": "openai_input_type", **fields})
+    assert response.status_code == 303
+    assert home.load("own").embedding.dialect == "openai_input_type"
+    page = signed_in.get("/projects/0/kbs/own").text
+    assert '<option value="openai_input_type" selected>' in page
+    assert '<option value="openai_prefix"' not in page
+    response = signed_in.post("/projects/0/kbs/own/embedding", headers=ORIGIN, data={
+        "custom_dialect": "openai_plain", **fields})
+    assert response.status_code == 303
+    assert home.load("own").embedding.dialect == "openai_plain"
+
+
+def test_prefix_templates_written_by_hand_survive_a_save(signed_in, home):
+    fields = {"provider": "custom", "custom_dimensions": "768",
+              "custom_max_input_tokens": "8192", "custom_dialect": "openai_input_type"}
+    signed_in.post("/new-kb", headers=ORIGIN, data={"kb": "own", "custom_model": "m", **fields})
+    path = home.kb_dir("own") / "config.yaml"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "dialect: openai_input_type",
+        "dialect: openai_prefix\n  prefix: {query: 'Q: {text}', document: 'D: {text}'}"),
+        encoding="utf-8")
+    assert '<option value="openai_prefix" selected>' in signed_in.get("/projects/0/kbs/own").text
+    response = signed_in.post("/projects/0/kbs/own/embedding", headers=ORIGIN, data={
+        **fields, "custom_model": "m2", "custom_dialect": "openai_prefix"})
+    assert response.status_code == 303
+    embedding = home.load("own").embedding
+    assert embedding.model_profile_id == "m2" and embedding.prefix.query == "Q: {text}"
 
 
 def test_creating_a_kb_with_only_an_id(signed_in, home):
@@ -322,28 +527,37 @@ def test_creating_a_kb_with_only_an_id(signed_in, home):
     assert config.embedding.provider_id == "gotoai"
 
 
-def test_creating_a_remote_kb(signed_in, home):
-    response = signed_in.post("/new-kb", headers=ORIGIN, data={
-        "kb": "factory", "kind": "remote", "remote": "https://rag.example.jp",
-        "remote_kb": "plant", "token_env": "FACTORY_TOKEN", "provider": "openai"})
-    assert response.status_code == 303
-    config = home.load("factory")
-    assert config.kind == "remote"
-    assert config.remote.endpoint == "https://rag.example.jp"
-    assert config.remote.kb == "plant"
-    assert config.remote.token == "${FACTORY_TOKEN}"
-    page = signed_in.get(response.headers["location"]).text
+def test_the_form_makes_only_local_kbs(signed_in, home):
+    page = signed_in.get("/new-kb").text
+    assert "リモート" not in page and 'name="kind"' not in page
+
+
+def test_the_page_of_a_remote_kb(signed_in, home):
+    home.new("factory", remote="https://rag.example.jp", remote_kb="plant",
+             token_env="FACTORY_TOKEN")
+    page = signed_in.get("/projects/0/kbs/factory").text
     assert "<code>https://rag.example.jp</code>" in page and "<code>plant</code>" in page
     assert "<code>${FACTORY_TOKEN}</code>" in page
     assert "埋め込みはリモートのサーバーが行います" in page
     assert 'id="kb-embedding"' not in page
 
 
+@pytest.mark.parametrize("hint", [None, "キーは Kari の設定で<入力>します。"])
+def test_the_starting_app_can_say_where_keys_are_set(home, hint, monkeypatch):
+    monkeypatch.delenv("GOTOAI_EMBED_API_KEY", raising=False)
+    client = _client(home, key_hint=hint)
+    client.get(f"/?token={TOKEN}")
+    client.post("/new-kb", headers=ORIGIN, data={"kb": "hr"})
+    pages = [client.get("/projects/0/kbs/hr?created=1").text, client.get("/new-kb").text]
+    for page in pages:
+        assert ("キーは Kari の設定で&lt;入力&gt;します。" in page) == bool(hint)
+        assert ("を起動します" in page) != bool(hint)
+    assert ("を再起動してください" in pages[0]) != bool(hint)
+
+
 @pytest.mark.parametrize(("data", "status", "code"), [
-    ({"kb": "legal", "kind": "local"}, 409, "conflict"),
-    ({"kb": "Bad Id", "kind": "local"}, 400, "invalid_request"),
-    ({"kb": "r", "kind": "remote", "remote": "https://rag.example.jp"}, 400,
-     "invalid_request"),
+    ({"kb": "legal"}, 409, "conflict"),
+    ({"kb": "Bad Id"}, 400, "invalid_request"),
     ({"kb": "m", "provider": "gotoai", "model_gotoai": "no-such-model"}, 400,
      "invalid_request"),
     ({"kb": "m", "provider": "custom", "custom_model": "bge-m3"}, 400, "invalid_request"),
@@ -366,36 +580,36 @@ def test_a_refused_kb_keeps_the_form(signed_in, home, data, status, code):
 
 
 def test_creating_needs_a_session(console, home):
-    response = console.post("/new-kb", headers=ORIGIN, data={"kb": "x", "kind": "local"})
+    response = console.post("/new-kb", headers=ORIGIN, data={"kb": "x"})
     assert response.status_code == 401
     assert not home.kb_dir("x").exists()
 
 
 def test_the_kb_page_has_no_way_back_to_the_list(signed_in):
-    page = signed_in.get("/kbs/legal").text
+    page = signed_in.get("/projects/0/kbs/legal").text
     assert '<a class="back"' not in page and 'href="/kbs"' not in page
     assert '<a class="brand"' not in page
 
 
 def test_the_provider_can_be_changed_until_the_first_sync(signed_in, home):
-    page = signed_in.get("/kbs/legal").text
+    page = signed_in.get("/projects/0/kbs/legal").text
     section = page[page.index('id="topic-provider"'):page.index('id="topic-sources"')]
-    assert '<form id="kb-embedding" method="post" action="/kbs/legal/embedding#topic-provider"' \
+    assert '<form id="kb-embedding" method="post" action="/projects/0/kbs/legal/embedding#topic-provider"' \
         in section
     assert '<button type="submit">保存</button>' in section and " disabled" not in section
-    response = signed_in.post("/kbs/legal/embedding", headers=ORIGIN, data={
+    response = signed_in.post("/projects/0/kbs/legal/embedding", headers=ORIGIN, data={
         "provider": "voyage_ai", "model_voyage_ai": "voyage-4-lite"})
     assert response.status_code == 303
-    assert response.headers["location"] == "/kbs/legal?saved=embedding#topic-provider"
+    assert response.headers["location"] == "/projects/0/kbs/legal?saved=embedding#topic-provider"
     embedding = home.load("legal").embedding
     assert (embedding.provider_id, embedding.model_profile_id) == ("voyage_ai", "voyage-4-lite")
-    page = signed_in.get("/kbs/legal?saved=embedding").text
+    page = signed_in.get("/projects/0/kbs/legal?saved=embedding").text
     assert "埋め込みの設定を保存しました" in page
     assert '<option value="voyage_ai" selected>' in page
 
 
 def test_a_refused_provider_change_keeps_the_choice(signed_in, home):
-    response = signed_in.post("/kbs/legal/embedding", headers=ORIGIN, data={
+    response = signed_in.post("/projects/0/kbs/legal/embedding", headers=ORIGIN, data={
         "provider": "custom", "custom_model": "bge-m3"})
     assert response.status_code == 400
     assert "保存できませんでした" in response.text
@@ -405,11 +619,11 @@ def test_a_refused_provider_change_keeps_the_choice(signed_in, home):
 
 def test_an_indexed_kb_keeps_its_provider(signed_in, home):
     _empty_index(home, "legal")
-    page = signed_in.get("/kbs/legal").text
+    page = signed_in.get("/projects/0/kbs/legal").text
     section = page[page.index('id="topic-provider"'):page.index('id="topic-sources"')]
     assert "保存</button>" not in section and "索引があるため変更できません" in section
     assert '<select id="provider" name="provider" form="kb-embedding" disabled>' in section
-    response = signed_in.post("/kbs/legal/embedding", headers=ORIGIN, data={
+    response = signed_in.post("/projects/0/kbs/legal/embedding", headers=ORIGIN, data={
         "provider": "openai", "model_openai": "text-embedding-3-small"})
     assert response.status_code == 400
     assert "has an index" in response.text
@@ -418,24 +632,24 @@ def test_an_indexed_kb_keeps_its_provider(signed_in, home):
 
 def test_changing_the_provider_needs_a_session_and_the_origin(console, signed_in, home):
     data = {"provider": "openai", "model_openai": "text-embedding-3-small"}
-    assert signed_in.post("/kbs/legal/embedding", data=data).status_code == 403
+    assert signed_in.post("/projects/0/kbs/legal/embedding", data=data).status_code == 403
     signed_in.post("/sign-out", headers=ORIGIN)
-    assert signed_in.post("/kbs/legal/embedding", headers=ORIGIN, data=data).status_code == 401
+    assert signed_in.post("/projects/0/kbs/legal/embedding", headers=ORIGIN, data=data).status_code == 401
     assert home.load("legal").embedding.provider_id == "gotoai"
 
 
 def test_the_kb_page_of_a_missing_or_broken_kb(signed_in):
-    response = signed_in.get("/kbs/nosuch?created=1")
+    response = signed_in.get("/projects/0/kbs/nosuch?created=1")
     assert response.status_code == 404
     assert "<code>not_found</code>" in response.text and "を作成しました" not in response.text
-    response = signed_in.get("/kbs/broken")
+    response = signed_in.get("/projects/0/kbs/broken")
     assert response.status_code == 500
     assert "<code>config_error</code>" in response.text
 
 
 def test_a_kb_named_new_has_its_own_page(signed_in, home):
     home.new("new", title="新")
-    assert '<h1>新 <code class="sub">new</code></h1>' in signed_in.get("/kbs/new").text
+    assert '<h1>新 <code class="sub">new</code></h1>' in signed_in.get("/projects/0/kbs/new").text
 
 
 # --- 設定情報 -------------------------------------------------------------------------
@@ -487,31 +701,31 @@ def _basic(page: str) -> str:
 
 
 def test_basic_info_has_an_edit_button(signed_in):
-    basic = _basic(signed_in.get("/kbs/legal").text)
-    assert '<a class="button" href="/kbs/legal?edit=basic">編集</a>' in basic
+    basic = _basic(signed_in.get("/projects/0/kbs/legal").text)
+    assert '<a class="button" href="/projects/0/kbs/legal?edit=basic">編集</a>' in basic
     assert "<form" not in basic
 
 
 def test_the_edit_mode_offers_the_title_and_the_description(signed_in, home):
     home.set("legal", description="契約書と<規程>")
-    basic = _basic(signed_in.get("/kbs/legal?edit=basic").text)
-    assert '<form id="kb-basic" method="post" action="/kbs/legal/basic"' in basic
+    basic = _basic(signed_in.get("/projects/0/kbs/legal?edit=basic").text)
+    assert '<form id="kb-basic" method="post" action="/projects/0/kbs/legal/basic"' in basic
     assert '<input id="title" name="title" value="法務" autofocus>' in basic
     assert ">契約書と&lt;規程&gt;</textarea>" in basic
     assert '<button type="submit">保存</button>' in basic
-    assert '<a href="/kbs/legal">キャンセル</a>' in basic
+    assert '<a href="/projects/0/kbs/legal">キャンセル</a>' in basic
     assert 'name="kb"' not in basic and 'name="kind"' not in basic
     assert "編集</a>" not in basic
 
 
 def test_saving_the_basic_info(signed_in, home):
-    response = signed_in.post("/kbs/legal/basic", headers=ORIGIN,
+    response = signed_in.post("/projects/0/kbs/legal/basic", headers=ORIGIN,
                               data={"title": "法務ナレッジ", "description": "契約書と社内規程"})
     assert response.status_code == 303
-    assert response.headers["location"] == "/kbs/legal?saved=basic"
+    assert response.headers["location"] == "/projects/0/kbs/legal?saved=basic"
     config = home.load("legal")
     assert (config.title, config.description) == ("法務ナレッジ", "契約書と社内規程")
-    page = signed_in.get("/kbs/legal?saved=basic").text
+    page = signed_in.get("/projects/0/kbs/legal?saved=basic").text
     assert "基本情報を保存しました" in page
     assert '<h1>法務ナレッジ <code class="sub">legal</code></h1>' in page
     assert '<td class="pre">契約書と社内規程</td>' in page
@@ -522,7 +736,7 @@ def test_saving_the_basic_info(signed_in, home):
     ({"title": "法務", "description": "長" * 301}, 400, "invalid_request"),
 ])
 def test_a_refused_edit_stays_in_edit_mode(signed_in, home, data, status, code):
-    response = signed_in.post("/kbs/legal/basic", headers=ORIGIN, data=data)
+    response = signed_in.post("/projects/0/kbs/legal/basic", headers=ORIGIN, data=data)
     assert response.status_code == status
     basic = _basic(response.text)
     assert "保存できませんでした" in basic and f"<code>{code}</code>" in basic
@@ -534,7 +748,7 @@ def test_editing_a_locked_kb_is_refused(signed_in, home):
     from smartrag.core.kb.lock import kb_lock
 
     with kb_lock(home.kb_dir("legal"), "kb sync"):
-        response = signed_in.post("/kbs/legal/basic", headers=ORIGIN,
+        response = signed_in.post("/projects/0/kbs/legal/basic", headers=ORIGIN,
                                   data={"title": "新", "description": ""})
     assert response.status_code == 409
     assert "<code>kb_locked</code>" in response.text
@@ -543,9 +757,9 @@ def test_editing_a_locked_kb_is_refused(signed_in, home):
 
 def test_editing_needs_the_origin_and_a_session(signed_in, home):
     data = {"title": "新", "description": ""}
-    assert signed_in.post("/kbs/legal/basic", data=data).status_code == 403
+    assert signed_in.post("/projects/0/kbs/legal/basic", data=data).status_code == 403
     signed_in.post("/sign-out", headers=ORIGIN)
-    assert signed_in.post("/kbs/legal/basic", headers=ORIGIN, data=data).status_code == 401
+    assert signed_in.post("/projects/0/kbs/legal/basic", headers=ORIGIN, data=data).status_code == 401
     assert home.load("legal").title == "法務"
 
 
@@ -580,8 +794,8 @@ def test_creating_a_kb_with_chunk_sizes(signed_in, home):
     assert response.status_code == 303
     chunk = home.load("hr").chunk
     assert (chunk.target_tokens, chunk.max_tokens, chunk.min_tokens) == (350, 512, 60)
-    section = _chunk_section(signed_in.get("/kbs/hr").text)
-    assert '<form id="kb-chunk" method="post" action="/kbs/hr/chunk#topic-chunk"' in section
+    section = _chunk_section(signed_in.get("/projects/0/kbs/hr").text)
+    assert '<form id="kb-chunk" method="post" action="/projects/0/kbs/hr/chunk#topic-chunk"' in section
     assert 'name="chunk_target" form="kb-chunk" type="number" min="50" max="8000" ' \
            'value="350"' in section
     assert '<button type="submit">保存</button>' in section
@@ -600,7 +814,7 @@ def test_refused_chunk_sizes_keep_the_form(signed_in, home, sizes, message):
     assert message in response.text
     assert f'value="{sizes["chunk_max"]}"' in _chunk_section(response.text)
     assert not home.kb_dir("hr").exists()
-    response = signed_in.post("/kbs/legal/chunk", headers=ORIGIN, data=sizes)
+    response = signed_in.post("/projects/0/kbs/legal/chunk", headers=ORIGIN, data=sizes)
     assert response.status_code == 400
     section = _chunk_section(response.text)
     assert "保存できませんでした" in section and message in section
@@ -609,31 +823,31 @@ def test_refused_chunk_sizes_keep_the_form(signed_in, home, sizes, message):
 
 
 def test_saving_chunk_sizes_on_the_kb_page(signed_in, home):
-    response = signed_in.post("/kbs/legal/chunk", headers=ORIGIN, data={
+    response = signed_in.post("/projects/0/kbs/legal/chunk", headers=ORIGIN, data={
         "chunk_target": "400", "chunk_max": "600", "chunk_min": "100"})
     assert response.status_code == 303
-    assert response.headers["location"] == "/kbs/legal?saved=chunk#topic-chunk"
+    assert response.headers["location"] == "/projects/0/kbs/legal?saved=chunk#topic-chunk"
     chunk = home.load("legal").chunk
     assert (chunk.target_tokens, chunk.max_tokens, chunk.min_tokens) == (400, 600, 100)
-    page = signed_in.get("/kbs/legal?saved=chunk").text
+    page = signed_in.get("/projects/0/kbs/legal?saved=chunk").text
     assert "チャンク設定を保存しました" in _chunk_section(page)
     assert "埋め込みの設定を保存しました" not in page
 
 
 def test_saving_the_provider_keeps_the_chunk_sizes(signed_in, home):
-    signed_in.post("/kbs/legal/chunk", headers=ORIGIN, data={
+    signed_in.post("/projects/0/kbs/legal/chunk", headers=ORIGIN, data={
         "chunk_target": "400", "chunk_max": "600", "chunk_min": "100"})
-    response = signed_in.post("/kbs/legal/embedding", headers=ORIGIN, data={
+    response = signed_in.post("/projects/0/kbs/legal/embedding", headers=ORIGIN, data={
         "provider": "openai", "model_openai": "text-embedding-3-small"})
     assert response.status_code == 303
     assert home.load("legal").chunk.max_tokens == 600
-    refused = signed_in.post("/kbs/legal/embedding", headers=ORIGIN, data={
+    refused = signed_in.post("/projects/0/kbs/legal/embedding", headers=ORIGIN, data={
         "provider": "custom", "custom_model": "x"})
     assert 'value="600"' in _chunk_section(refused.text)
 
 
 def test_too_large_a_chunk_for_the_model_is_refused(signed_in, home):
-    response = signed_in.post("/kbs/legal/chunk", headers=ORIGIN, data={
+    response = signed_in.post("/projects/0/kbs/legal/chunk", headers=ORIGIN, data={
         "chunk_target": "5000", "chunk_max": "6000", "chunk_min": "80"})
     assert response.status_code == 400
     assert "input limit of 8192" in _chunk_section(response.text)
@@ -641,20 +855,20 @@ def test_too_large_a_chunk_for_the_model_is_refused(signed_in, home):
 
 def test_an_indexed_kb_keeps_its_chunk_sizes(signed_in, home):
     _empty_index(home, "legal")
-    section = _chunk_section(signed_in.get("/kbs/legal").text)
+    section = _chunk_section(signed_in.get("/projects/0/kbs/legal").text)
     assert 'name="chunk_max" form="kb-chunk" type="number" min="50" max="8000" ' \
            'value="768" readonly>' in section
     assert "保存</button>" not in section and "索引があるため変更できません" in section
-    response = signed_in.post("/kbs/legal/chunk", headers=ORIGIN, data={"chunk_max": "600"})
+    response = signed_in.post("/projects/0/kbs/legal/chunk", headers=ORIGIN, data={"chunk_max": "600"})
     assert response.status_code == 400
     assert home.load("legal").chunk.max_tokens == 768
 
 
 def test_a_remote_kb_has_no_chunk_settings(signed_in, home):
     home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
-    section = _chunk_section(signed_in.get("/kbs/factory").text)
+    section = _chunk_section(signed_in.get("/projects/0/kbs/factory").text)
     assert "チャンク分割はリモートのサーバーが行います" in section and "<form" not in section
-    response = signed_in.post("/kbs/factory/chunk", headers=ORIGIN, data={"chunk_max": "600"})
+    response = signed_in.post("/projects/0/kbs/factory/chunk", headers=ORIGIN, data={"chunk_max": "600"})
     assert response.status_code == 400
 
 
@@ -679,7 +893,7 @@ def folders(tmp_path, monkeypatch):
 
 def _add(client, **data):
     form = {"source_id": "", "path": "", "types": list(ALL_TYPE_KEYS), **data}
-    return client.post("/kbs/legal/sources", headers=ORIGIN, data=form)
+    return client.post("/projects/0/kbs/legal/sources", headers=ORIGIN, data=form)
 
 
 ALL_TYPE_KEYS = ("text", "markdown", "html", "markup", "structured", "rtf", "email", "tabular",
@@ -687,14 +901,14 @@ ALL_TYPE_KEYS = ("text", "markdown", "html", "markup", "structured", "rtf", "ema
 
 
 def test_no_sources_yet(signed_in):
-    section = _sources_section(signed_in.get("/kbs/legal").text)
-    assert '<a class="button" href="/kbs/legal?add=source#topic-sources">データソースを追加</a>' \
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal").text)
+    assert '<a class="button" href="/projects/0/kbs/legal?add=source#topic-sources">データソースを追加</a>' \
         in section
     assert "データソースはまだありません" in section and "<table>" not in section
 
 
 def test_the_add_view(signed_in, folders):
-    section = _sources_section(signed_in.get("/kbs/legal?add=source").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal?add=source").text)
     assert "<h2>データソースを追加</h2>" in section
     assert 'name="source_id" value="source-1"' in section
     assert f"<code>{folders}</code>" in section
@@ -732,7 +946,7 @@ def test_opening_a_typed_path(signed_in, folders):
 def test_adding_a_source_with_every_type(signed_in, home, folders):
     response = _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
     assert response.status_code == 303
-    assert response.headers["location"] == "/kbs/legal?added=kitei#topic-sources"
+    assert response.headers["location"] == "/projects/0/kbs/legal?added=kitei#topic-sources"
     source = home.load("legal").sources[0]
     assert (source.id, source.include, source.exclude) == ("kitei", [], [])
     section = _sources_section(signed_in.get(response.headers["location"]).text)
@@ -749,7 +963,7 @@ def test_adding_a_source_with_some_types(signed_in, home, folders):
     a, b = home.load("legal").sources
     assert a.exclude == ["**/*.pdf"] and a.include == []
     assert b.include == ["**/*.pdf", "**/*.docx", "**/*.docm"]
-    section = _sources_section(signed_in.get("/kbs/legal").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal").text)
     assert "<td>PDF、Word</td>" in section
     assert "Markdown、HTML" in section and "その他のテキストファイル" in section
 
@@ -774,7 +988,7 @@ def test_a_second_source_on_the_same_folder_is_refused(signed_in, folders):
     _add(signed_in, source_id="a", path=str(folders / "規程"), action="save")
     response = _add(signed_in, source_id="b", path=str(folders / "規程"), action="save")
     assert response.status_code == 409 and "is already source &#39;a&#39;" in response.text
-    page = signed_in.get("/kbs/legal?add=source").text
+    page = signed_in.get("/projects/0/kbs/legal?add=source").text
     assert 'name="source_id" value="source-1"' in page
 
 
@@ -796,16 +1010,16 @@ def test_adding_to_a_locked_kb(signed_in, home, folders):
 
 def test_sources_need_the_origin_and_a_session(signed_in, home, folders):
     data = {"source_id": "a", "path": str(folders), "types": ["pdf"], "action": "save"}
-    assert signed_in.post("/kbs/legal/sources", data=data).status_code == 403
+    assert signed_in.post("/projects/0/kbs/legal/sources", data=data).status_code == 403
     signed_in.post("/sign-out", headers=ORIGIN)
-    assert signed_in.post("/kbs/legal/sources", headers=ORIGIN, data=data).status_code == 401
+    assert signed_in.post("/projects/0/kbs/legal/sources", headers=ORIGIN, data=data).status_code == 401
     assert home.load("legal").sources == []
 
 
 def test_sources_on_the_new_kb_page_and_a_remote_kb(signed_in, home):
     assert "「作成」の後に" in _sources_section(signed_in.get("/new-kb").text)
     home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
-    section = _sources_section(signed_in.get("/kbs/factory").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/factory").text)
     assert "リモートのサーバーが管理します" in section and "追加</a>" not in section
 
 
@@ -813,10 +1027,10 @@ def test_patterns_given_by_hand_are_listed_as_they_are(signed_in, home, folders)
     from smartrag.core.operations import add_source
 
     add_source(home, "legal", "raw", str(folders), exclude=["**/tmp/**"])
-    assert "除く: **/tmp/**" in _sources_section(signed_in.get("/kbs/legal").text)
+    assert "除く: **/tmp/**" in _sources_section(signed_in.get("/projects/0/kbs/legal").text)
 
 
-# --- データソース before its first indexing: edit types, remove ---------------------------
+# --- データソース: edit types, remove ----------------------------------------------------
 
 
 def _index(home, folders):
@@ -829,32 +1043,32 @@ def _index(home, folders):
 
 def test_an_unindexed_source_offers_edit_and_remove(signed_in, home, folders):
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
-    section = _sources_section(signed_in.get("/kbs/legal").text)
-    assert ('<a class="button secondary" href="/kbs/legal?edit_source=kitei#topic-sources">'
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal").text)
+    assert ('<a class="button secondary" href="/projects/0/kbs/legal?edit_source=kitei#topic-sources">'
             "対応ファイル種類を編集</a>") in section
-    assert '<form method="post" action="/kbs/legal/sources/kitei/remove#topic-sources">' \
+    assert '<form method="post" action="/projects/0/kbs/legal/sources/kitei/remove#topic-sources">' \
         in section and "リストから削除</button>" in section
 
 
 def test_editing_the_file_types(signed_in, home, folders):
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
-    section = _sources_section(signed_in.get("/kbs/legal?edit_source=kitei").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal?edit_source=kitei").text)
     assert "<h2>対応ファイル種類を編集</h2>" in section
     assert section.count(" checked>") == 13
-    response = signed_in.post("/kbs/legal/sources/kitei/types", headers=ORIGIN,
+    response = signed_in.post("/projects/0/kbs/legal/sources/kitei/types", headers=ORIGIN,
                               data={"types": ["pdf", "word"]})
     assert response.status_code == 303
-    assert response.headers["location"] == "/kbs/legal?updated=kitei#topic-sources"
+    assert response.headers["location"] == "/projects/0/kbs/legal?updated=kitei#topic-sources"
     assert home.load("legal").sources[0].include == ["**/*.pdf", "**/*.docx", "**/*.docm"]
     section = _sources_section(signed_in.get(response.headers["location"]).text)
     assert "の対応ファイル種類を保存しました" in section and "<td>PDF、Word</td>" in section
-    section = _sources_section(signed_in.get("/kbs/legal?edit_source=kitei").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal?edit_source=kitei").text)
     assert section.count(" checked>") == 2
 
 
 def test_a_refused_type_edit_keeps_the_choice(signed_in, home, folders):
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
-    response = signed_in.post("/kbs/legal/sources/kitei/types", headers=ORIGIN, data={})
+    response = signed_in.post("/projects/0/kbs/legal/sources/kitei/types", headers=ORIGIN, data={})
     assert response.status_code == 400
     section = _sources_section(response.text)
     assert "at least one file type" in section and section.count(" checked>") == 0
@@ -863,42 +1077,64 @@ def test_a_refused_type_edit_keeps_the_choice(signed_in, home, folders):
 
 def test_removing_a_source(signed_in, home, folders):
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
-    response = signed_in.post("/kbs/legal/sources/kitei/remove", headers=ORIGIN)
+    response = signed_in.post("/projects/0/kbs/legal/sources/kitei/remove", headers=ORIGIN)
     assert response.status_code == 303
-    assert response.headers["location"] == "/kbs/legal?removed=kitei#topic-sources"
+    assert response.headers["location"] == "/projects/0/kbs/legal?removed=kitei#topic-sources"
     assert home.load("legal").sources == []
     section = _sources_section(signed_in.get(response.headers["location"]).text)
     assert "をリストから削除しました" in section and "データソースはまだありません" in section
     assert (folders / "規程").is_dir()
 
 
-def test_an_indexed_source_can_no_longer_be_changed_here(signed_in, home, folders):
+def test_an_indexed_source_can_still_be_changed(signed_in, home, folders):
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
     _index(home, folders)
-    _add(signed_in, source_id="later", path=str(folders / "contracts"), action="save")
-    section = _sources_section(signed_in.get("/kbs/legal").text)
-    assert "索引済み（1 文書）" in section
-    assert "edit_source=kitei" not in section and "sources/kitei/remove" not in section
-    assert "edit_source=later" in section and "sources/later/remove" in section
-    for path, data in [("/kbs/legal/sources/kitei/types", {"types": ["pdf"]}),
-                       ("/kbs/legal/sources/kitei/remove", {})]:
-        response = signed_in.post(path, headers=ORIGIN, data=data)
-        assert response.status_code == 400 and "before its first indexing" in response.text
-    assert home.load("legal").sources[0].include == []
-    assert [s.id for s in home.load("legal").sources] == ["kitei", "later"]
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal").text)
+    assert "索引済み（1 文書）" in section and "edit_source=kitei" in section
+    assert "1 文書を今すぐ索引から取り除きます" in section
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal?edit_source=kitei").text)
+    assert "このソースは索引済みです（1 文書）" in section
+    response = signed_in.post("/projects/0/kbs/legal/sources/kitei/types", headers=ORIGIN,
+                              data={"types": ["pdf"]})
+    assert response.status_code == 303
+    assert "「更新」で索引に反映されます" in signed_in.get(response.headers["location"]).text
+    assert home.load("legal").sources[0].include == ["**/*.pdf"]
+    assert home.status("legal").index.documents == 1  # until the next sync
+
+
+def test_removing_an_indexed_source_takes_its_documents_out_at_once(signed_in, home, folders):
+    _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
+    _index(home, folders)
+    response = signed_in.post("/projects/0/kbs/legal/sources/kitei/remove", headers=ORIGIN)
+    assert response.status_code == 303
+    assert home.load("legal").sources == []
+    assert home.status("legal").index.documents == 0
+    assert (folders / "規程" / "休暇.md").is_file()
+
+
+def test_a_source_cannot_change_while_the_kb_is_locked(signed_in, home, folders):
+    from smartrag.core.kb.lock import kb_lock
+
+    _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
+    with kb_lock(home.kb_dir("legal"), "kb sync"):
+        for path, data in [("types", {"types": ["pdf"]}), ("remove", {})]:
+            response = signed_in.post(f"/projects/0/kbs/legal/sources/kitei/{path}", headers=ORIGIN,
+                                      data=data)
+            assert response.status_code == 409 and "kb_locked" in response.text
+    assert [s.id for s in home.load("legal").sources] == ["kitei"]
 
 
 def test_changing_an_unknown_source(signed_in):
-    assert signed_in.get("/kbs/legal?edit_source=nosuch").status_code == 404
-    response = signed_in.post("/kbs/legal/sources/nosuch/remove", headers=ORIGIN)
+    assert signed_in.get("/projects/0/kbs/legal?edit_source=nosuch").status_code == 404
+    response = signed_in.post("/projects/0/kbs/legal/sources/nosuch/remove", headers=ORIGIN)
     assert response.status_code == 404
 
 
 def test_source_changes_need_the_origin_and_a_session(signed_in, home, folders):
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
-    assert signed_in.post("/kbs/legal/sources/kitei/remove").status_code == 403
+    assert signed_in.post("/projects/0/kbs/legal/sources/kitei/remove").status_code == 403
     signed_in.post("/sign-out", headers=ORIGIN)
-    assert signed_in.post("/kbs/legal/sources/kitei/remove",
+    assert signed_in.post("/projects/0/kbs/legal/sources/kitei/remove",
                           headers=ORIGIN).status_code == 401
     assert [s.id for s in home.load("legal").sources] == ["kitei"]
 
@@ -907,7 +1143,7 @@ def test_source_changes_need_the_origin_and_a_session(signed_in, home, folders):
 
 
 def test_the_add_view_names_the_source_and_its_attributes_folder(signed_in, folders):
-    section = _sources_section(signed_in.get("/kbs/legal?add=source").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal?add=source").text)
     assert '<label for="path">ソースフォルダ</label>' in section
     assert '<label for="attributes_dir">ソース属性フォルダ</label>' in section
     assert ('<input id="attributes_dir" value="" placeholder="ソースフォルダを選ぶと表示されます" '
@@ -1004,8 +1240,8 @@ def test_the_attributes_button_follows_the_attributes_folder(signed_in, folders)
     (folders / "contracts" / ".attributes").mkdir()  # a folder without attributes.jsonl
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
     _add(signed_in, source_id="keiyaku", path=str(folders / "contracts"), action="save")
-    section = _sources_section(signed_in.get("/kbs/legal").text)
-    assert ('<a class="button secondary" href="/kbs/legal?view_attributes=kitei#topic-sources">'
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal").text)
+    assert ('<a class="button secondary" href="/projects/0/kbs/legal?view_attributes=kitei#topic-sources">'
             "データ属性を確認</a>") in section
     assert "view_attributes=keiyaku" not in section
     assert ('<button type="button" class="secondary" disabled title="属性フォルダ'
@@ -1015,9 +1251,9 @@ def test_the_attributes_button_follows_the_attributes_folder(signed_in, folders)
 def test_viewing_the_attributes(signed_in, folders):
     attributes = _with_attributes(folders)
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
-    section = _sources_section(signed_in.get("/kbs/legal?view_attributes=kitei").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal?view_attributes=kitei").text)
     assert "<h2>データ属性を確認</h2>" in section
-    assert '<a href="/kbs/legal#topic-sources">データソース一覧に戻る</a>' in section
+    assert '<a href="/projects/0/kbs/legal#topic-sources">データソース一覧に戻る</a>' in section
     assert f"<code>{attributes}</code>" in section
     assert "属性情報が存在しています（attributes.jsonl、schema.json）。" in section
     assert ('<tr><td class="nowrap"><code>部署</code></td><td class="nowrap">文字列（string）'
@@ -1029,11 +1265,11 @@ def test_an_indexed_source_still_shows_its_attributes(signed_in, home, folders):
     _with_attributes(folders, schema=False)
     _add(signed_in, source_id="kitei", path=str(folders / "規程"), action="save")
     _index(home, folders)
-    section = _sources_section(signed_in.get("/kbs/legal").text)
+    section = _sources_section(signed_in.get("/projects/0/kbs/legal").text)
     assert "索引済み（1 文書）" in section and "view_attributes=kitei" in section
-    view = _sources_section(signed_in.get("/kbs/legal?view_attributes=kitei").text)
+    view = _sources_section(signed_in.get("/projects/0/kbs/legal?view_attributes=kitei").text)
     assert "schema.json がないため、すべての属性を文字列として読みます" in view
 
 
 def test_viewing_the_attributes_of_an_unknown_source(signed_in):
-    assert signed_in.get("/kbs/legal?view_attributes=nosuch").status_code == 404
+    assert signed_in.get("/projects/0/kbs/legal?view_attributes=nosuch").status_code == 404

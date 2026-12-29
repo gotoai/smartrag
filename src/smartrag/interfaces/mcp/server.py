@@ -1,22 +1,24 @@
 """`smartrag mcp`: the agent-facing MCP server over stdio.
 
-A thin adapter over `smartrag.interfaces.agent.AgentService`: read-only tools, the usable kbs
-listed in the server instructions, `kb_id` an enum of them in every schema. Each result
+A thin adapter over `smartrag.interfaces.agent.AgentService`: read-only tools over the kbs
+usable at each call. One process may outlive many chats, so nothing it says at startup
+limits a later call: the instructions name the kbs of that moment and point to `list_kbs`,
+and `kb_id` is a plain string in every schema. Each result
 carries the model as structured content and as compact JSON text (Japanese unescaped);
 each failure is a tool result with `isError` and `{"error": {code, message, hint}}`, so
 the model reads it. Tool functions are synchronous: the SDK runs each call in a worker
-thread, so a slow search never stalls the session.
+thread, so calls run side by side and a slow search never stalls the session.
 
 stdout carries only the protocol. Logs go to stderr at warning level and never contain
 query text (v1 keeps no query log).
 
 No `from __future__ import annotations` here: the SDK reads the tools' signatures at
-registration, and `KbId` is built per server, so the annotations must be real objects.
+registration, so the annotations must be real objects.
 """
 
 import json
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -40,16 +42,21 @@ log = logging.getLogger("smartrag.mcp")
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
                             open_world_hint=False)
 
+KbId = Annotated[str, Field(description="A kb_id from list_kbs.")]
+
 
 def instructions(kbs: list[AgentKb]) -> str:
-    """The server instructions: the usable kbs, one line each, and how to use them."""
+    """The server instructions: the kbs usable at startup, one line each, and how to use
+    them."""
     lines = [("Smart RAG searches knowledge bases for evidence: passages with citations. "
               "It never writes the answer; you do, from the evidence."), ""]
     if kbs:
-        lines.append("Knowledge bases:")
+        lines.append("Knowledge bases when this server started (list_kbs gives the current "
+                     "ones):")
         lines += [f"- {kb.kb_id}: {kb.description}" for kb in kbs]
     else:
-        lines.append("No knowledge bases are available yet.")
+        lines.append("No knowledge bases were available when this server started: list_kbs "
+                     "gives the current ones.")
     lines += [
         "",
         "How to use them:",
@@ -87,14 +94,8 @@ def _result(call: Callable[[], BaseModel], kb_id: str | None = None) -> CallTool
         structured_content=model.model_dump(mode="json"))
 
 
-def build_server(home: Home, allow: Collection[str] | None = None, *,
-                 embedders: QueryEmbedders | None = None) -> MCPServer:
-    service = AgentService(home, allow, embedders)
-    visible = list(service.visible)
-    KbId = Annotated[str, Field(  # a type, built per server
-        description="A kb_id from list_kbs.",
-        json_schema_extra={"enum": visible} if visible else None)]
-
+def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPServer:
+    service = AgentService(home, embedders)
     server = MCPServer(name="smartrag", title="Smart RAG", version=__version__,
                        instructions=instructions(service.list_kbs().kbs), log_level="WARNING")
 
@@ -174,5 +175,5 @@ def build_server(home: Home, allow: Collection[str] | None = None, *,
     return server
 
 
-def run_stdio(home: Home, allow: Collection[str] | None = None) -> None:
-    build_server(home, allow).run("stdio")
+def run_stdio(home: Home) -> None:
+    build_server(home).run("stdio")

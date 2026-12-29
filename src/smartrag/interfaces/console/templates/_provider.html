@@ -34,6 +34,17 @@
     <input id="custom_max_input_tokens" name="custom_max_input_tokens" form="{{ form_id }}" type="number" min="1" value="{{ choice.custom_max_input_tokens }}"{% if locked %} readonly{% endif %}>
     <p class="hint">モデルが一度に受け付けるトークン数の上限。</p>
   </div>
+  <div class="field">
+    <label for="custom_dialect">Dialect</label>
+    <select id="custom_dialect" name="custom_dialect" form="{{ form_id }}"{% if locked %} disabled{% endif %}>
+      <option value="openai_plain">openai_plain（検索文と文書を区別しない）</option>
+      <option value="openai_input_type"{% if choice.custom_dialect == "openai_input_type" %} selected{% endif %}>openai_input_type（input_type で区別する）</option>
+      {% if choice.custom_dialect == "openai_prefix" %}
+      <option value="openai_prefix" selected>openai_prefix（設定ファイルの接頭辞で区別する）</option>
+      {% endif %}
+    </select>
+    <p class="hint">検索文と文書の違いをエンドポイントに伝える方法。OumiGo では <code>openai_input_type</code> を選びます。</p>
+  </div>
   {% else %}
   <div class="field">
     <label for="url-{{ p.provider_id }}">Base URL</label>
@@ -50,7 +61,7 @@
   <div class="field">
     <label for="key-{{ p.provider_id }}">API Key</label>
     <input id="key-{{ p.provider_id }}" value="{{ choice.api_keys.get(p.provider_id) or ('${' ~ p.api_key_env ~ '}' if p.api_key_env else '') }}" readonly>
-    <p class="hint">この環境変数にキーを設定して <code>serve</code> を起動します。</p>
+    <p class="hint">{% if key_hint %}{{ key_hint }}{% else %}この環境変数にキーを設定して <code>serve</code> を起動します。{% endif %}</p>
   </div>
   {% endif %}
 </div>

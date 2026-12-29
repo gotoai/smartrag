@@ -9,9 +9,11 @@
   `SPLIT_AFTER` seconds is probably too big for a per-minute token limit on its own:
   `SplitRequest` asks the caller to send it in halves. Only standard HTTP is read, so this
   works with any provider; reading a provider's own quota headers would come on top.
+* **No credit left** is a 429 too, with the error code `insufficient_quota` (OpenAI,
+  GotoAI). Waiting does not help, so it fails at once.
 * When it gives up, the error carries the server's own message and one **kind** in its
   details: `auth`, `model_not_found`, `input_too_large`, `rejected`, `rate_limited`,
-  `server` or `unreachable`.
+  `insufficient_quota`, `server` or `unreachable`.
 * The key travels only in the Authorization header: never in a URL, an error or a log.
 """
 
@@ -39,11 +41,13 @@ MIN_WAIT = 1.0
 """Even after `Retry-After: 0`: a server refusing every request is not hammered, and the
 budget below is always used up in the end."""
 WAIT_BUDGET = 600.0
-"""How long one request may wait in all. A GotoAI endpoint's OumiGo pod may take minutes
+"""How long one request may wait in all. A GotoAI or OumiGo endpoint may take minutes
 to start its model (it answers 503 with `Retry-After: 30` meanwhile); beyond ten minutes
 something is wrong, and the sync stops so it can be resumed later."""
 SPLIT_AFTER = 60.0
 """A full per-minute window: refused still, the request alone is over the limit."""
+
+NO_CREDIT = "insufficient_quota"
 
 OnWait = Callable[[float, str], None]
 
@@ -74,14 +78,23 @@ def _retry_after(exc: urllib.error.HTTPError, cap: float) -> float | None:
         return None  # an HTTP date: fall back to the backoff
 
 
+def _read(exc: urllib.error.HTTPError) -> str:
+    try:
+        return exc.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 class Transport:
     def __init__(self, api_key: str | None, key_ref: str | None, *, timeout: float,
-                 attempts: int, detail: Callable[[str], str], adaptive: bool = False) -> None:
+                 attempts: int, detail: Callable[[str], str],
+                 code: Callable[[str], str | None], adaptive: bool = False) -> None:
         self.api_key = api_key
         self.key_ref = key_ref
         self.timeout = timeout
         self.attempts = attempts
         self.detail = detail
+        self.code = code
         self.adaptive = adaptive
         self.on_wait: OnWait | None = None
         """Told of each rate-limit wait (seconds, kind) before it starts."""
@@ -102,7 +115,11 @@ class Transport:
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 kind = error_kind(exc.code)
-                last = f"HTTP {exc.code}: {self._read_detail(exc)}"
+                raw = _read(exc)
+                last = f"HTTP {exc.code}: {self.detail(raw) or exc.reason}"
+                if exc.code == 429 and self.code(raw) == NO_CREDIT:
+                    kind = NO_CREDIT
+                    break
                 if kind == "auth" and not self.api_key:
                     last += (f"; no API key was sent ({self.key_ref} is empty or not set)"
                              if self.key_ref else "; no API key was sent")
@@ -134,10 +151,3 @@ class Transport:
         safe = url.split("?", 1)[0]
         raise EmbedderUnavailable(f"embedding endpoint {safe} failed: {last}",
                                   details={"url": safe, "kind": kind})
-
-    def _read_detail(self, exc: urllib.error.HTTPError) -> str:
-        try:
-            raw = exc.read().decode("utf-8", errors="replace")
-        except OSError:
-            return str(exc.reason)
-        return self.detail(raw) or str(exc.reason)

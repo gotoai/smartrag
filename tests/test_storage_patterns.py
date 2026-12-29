@@ -145,7 +145,7 @@ def test_patterns_are_a_list():
 @pytest.mark.parametrize("name", ["plain", "a*b", "what?", "[x]", "a]b", "back\\slash",
                                   "!bang", "#hash", "tail ", " lead", "x!y#z", "規程 2026"])
 def test_escape_gives_a_pattern_for_the_text_itself(name):
-    from smartrag.core.util.storage.patterns import escape
+    from smartrag.core.util.ignoreparser import escape
 
     matcher = Matcher(exclude=[f"/top/{escape(name)}/"])
     assert matcher.excludes(f"top/{name}", folder=True)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 
 import pytest
+from rich.text import Text
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from smartrag.interfaces.cli.main import app
@@ -29,6 +31,26 @@ def _json(result):
 def test_bare_smartrag_prints_help():
     result = runner.invoke(app, [])
     assert "Usage" in result.output and "run" in result.output
+
+
+def _help_texts(command, path=()):
+    yield path, command.help or ""
+    for option in command.params:
+        yield (*path, option.name), getattr(option, "help", None) or ""
+    for name, sub in getattr(command, "commands", {}).items():
+        yield from _help_texts(sub, (*path, name))
+
+
+def test_no_help_text_is_lost_as_markup():
+    """The help renderer drops `[default: ...]` in a help text: it takes it for markup."""
+    texts = dict(_help_texts(get_command(app)))
+    assert ("run", "kb", "new", "base_url") in texts
+    assert {path for path, text in texts.items() if Text.from_markup(text).plain != text} == set()
+
+
+def test_help_shows_defaults_that_are_not_plain_values():
+    result = runner.invoke(app, ["mcp", "--help"], env={"COLUMNS": "200"})
+    assert "$SMARTRAG_HOME or ~/.smartrag" in result.output
 
 
 def test_kb_lifecycle(run, tmp_path):
@@ -59,6 +81,25 @@ def test_project_selects_the_kbs(tmp_path):
     missing = run("--project", "8", "kb", "status", "--kb", "legal")
     assert missing.exit_code == 1 and _json(missing)["error"]["code"] == "not_found"
     assert not (home / "8").exists()
+
+
+def test_project_list(tmp_path):
+    home = tmp_path / "home"
+
+    def run(*args: str):
+        return runner.invoke(app, ["run", "--home", str(home), *args])
+
+    empty = run("project", "list")
+    assert empty.exit_code == 0 and "No projects in" in empty.output
+    assert "does not exist yet" in empty.output and not home.exists()
+    for project, kb in ((10, "legal"), (0, "legal"), (10, "hr")):
+        assert run("--project", str(project), "kb", "new", "--kb", kb).exit_code == 0
+    text = run("project", "list").output
+    assert [line.split() for line in text.splitlines()[2:]] == [
+        ["PROJECT", "KBS"], ["0", "1"], ["10", "2"]]
+    listed = _json(run("--format", "json", "--project", "10", "project", "list"))
+    assert listed == {"home": str(home), "home_exists": True,
+                      "projects": [{"project": 0, "kbs": 1}, {"project": 10, "kbs": 2}]}
 
 
 @pytest.mark.parametrize("value", ["-1", "1.5", "seven", ""])
@@ -218,6 +259,23 @@ def test_kb_new_and_kb_set_take_the_endpoint_settings(run):
     result = invoke("kb", "set", "--kb", "own", "--api-key-env", "sk-not-a-name")
     assert result.exit_code == 2
     assert invoke("kb", "set", "--kb", "own").exit_code == 2
+
+
+def test_the_embedding_dialect_option(run, tmp_path):
+    own = ("--provider", "custom", "--model", "ruri-v3-310m@8k", "--dimensions", "768",
+           "--max-input-tokens", "8192", "--embedding-dialect")
+    result = run("kb", "new", "--kb", "own", *own, "openai_input_type")
+    assert result.exit_code == 0, result.output
+    status = _json(run("kb", "status", "--kb", "own"))
+    assert status["embedding"]["vector_space"] == "ruri-v3-310m@8k|768|field:input_type"
+    result = run("kb", "set", "--kb", "own", "--embedding-dialect", "openai_plain")
+    assert result.exit_code == 0, result.output
+    status = _json(run("kb", "status", "--kb", "own"))
+    assert status["embedding"]["vector_space"] == "ruri-v3-310m@8k|768|none"
+    # The prefix templates have no option, and a catalog provider has its own dialect.
+    assert run("kb", "new", "--kb", "bad", *own, "openai_prefix").exit_code == 2
+    result = run("kb", "new", "--kb", "bad", "--embedding-dialect", "openai_input_type")
+    assert result.exit_code == 1 and "remove embedding.dialect" in result.output
 
 
 def test_kb_set_title(run):

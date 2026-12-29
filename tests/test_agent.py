@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+
 import pytest
 
 from smartrag.core.errors import (
@@ -12,6 +14,7 @@ from smartrag.core.errors import (
     NotFound,
 )
 from smartrag.core.indexing.sync import sync_kb
+from smartrag.core.operations import add_source
 from smartrag.interfaces.agent import (
     MAX_DESCRIPTION,
     AgentService,
@@ -20,6 +23,7 @@ from smartrag.interfaces.agent import (
     agent_error,
     safe_title,
 )
+from tests.own_endpoint import KEY_ENV, URL_ENV, own_endpoint
 from tests.test_search_read import CharEmbedder
 
 
@@ -37,12 +41,15 @@ def _service(home, embedder=None, clock=None) -> AgentService:
     return AgentService(home, embedders=embedders)
 
 
+def _listed(service) -> list[str]:
+    return [kb.kb_id for kb in service.list_kbs().kbs]
+
+
 # --- which kbs ---------------------------------------------------------------------
 
 
 def test_only_usable_kbs_are_listed(agent_home):
     service = _service(agent_home)
-    assert service.visible == ("legal",)
     assert [kb.model_dump() for kb in service.list_kbs().kbs] == [
         {"kb_id": "legal", "description": "税務と人事の資料: 相続税、電子申告、休暇と賃金の規程。"}]
 
@@ -63,11 +70,6 @@ def test_hidden_and_unknown_kbs_are_refused_alike(agent_home, kb_id):
         assert agent_error(caught.value, kb_id).code == "not_found"
 
 
-def test_allow_kb_limits_the_set(agent_home):
-    assert AgentService(agent_home, allow=["nodesc", "legal"]).visible == ("legal",)
-    assert AgentService(agent_home, allow=["nodesc"]).visible == ()
-
-
 def test_a_kb_that_stops_qualifying_is_refused(agent_home):
     service = _service(agent_home)
     for leftover in agent_home.kb_dir("legal").glob("index.db*"):
@@ -77,13 +79,29 @@ def test_a_kb_that_stops_qualifying_is_refused(agent_home):
         service.search("legal", "相続税")
 
 
-def test_a_kb_that_qualifies_later_waits_for_a_restart(agent_home):
+def test_a_kb_that_qualifies_later_is_offered_without_a_restart(agent_home, tmp_path):
     service = _service(agent_home)
     sync_kb(agent_home, "later", embedder=CharEmbedder())
-    assert [kb.kb_id for kb in service.list_kbs().kbs] == ["legal"]
+    assert _listed(service) == ["later", "legal"]
+    found = service.search("later", "相続税").results[0]
+    assert service.read("later", found.chunk_id).chunks
+    assert service.describe_sources("later").documents == 3
+    agent_home.set("nodesc", description="Now described.")
+    assert _listed(service) == ["later", "legal", "nodesc"]
+
+    agent_home.new("new", description="Made while the server runs.", **own_endpoint())
+    add_source(agent_home, "new", "docs", str(tmp_path / "docs"))
+    assert "new" not in _listed(service)
+    sync_kb(agent_home, "new", embedder=CharEmbedder())
+    assert service.search("new", "賃金").results
+
+
+def test_a_deleted_kb_is_refused(agent_home):
+    service = _service(agent_home)
+    shutil.rmtree(agent_home.kb_dir("legal"))
+    assert _listed(service) == []
     with pytest.raises(NotFound):
-        service.search("later", "相続税")
-    assert _service(agent_home).visible == ("later", "legal")
+        service.search("legal", "相続税")
 
 
 # --- describe, search, read ----------------------------------------------------------
@@ -173,8 +191,8 @@ def test_endpoint_down_degrades_with_a_fixed_sentence_and_fails_fast(agent_home)
 
 
 def test_a_missing_endpoint_falls_back_to_keyword_search(agent_home, monkeypatch):
-    monkeypatch.delenv("GOTOAI_EMBED_BASE_URL", raising=False)
-    monkeypatch.delenv("GOTOAI_EMBED_API_KEY", raising=False)
+    monkeypatch.delenv(URL_ENV, raising=False)
+    monkeypatch.delenv(KEY_ENV, raising=False)
     r = AgentService(agent_home).search("legal", "賃金")
     assert r.search_mode == "keyword" and r.results
 

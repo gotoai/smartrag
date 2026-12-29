@@ -37,9 +37,9 @@ class EmbeddingConfig(BaseModel):
     model_profile_id: str
     """The model as the provider names it, sent as `model` in each request."""
     base_url: str | None = None
-    """`gotoai` and `custom` only: the endpoint's base (`…/v1`) or its full
-    `…/v1/embeddings` URL. `gotoai` defaults to GotoAI's endpoint, `custom` to
-    `${SMARTRAG_EMBED_BASE_URL}`; every other provider's URL is fixed by the catalog."""
+    """`custom` only: the endpoint's base (`…/v1`) or its full `…/v1/embeddings` URL,
+    `${SMARTRAG_EMBED_BASE_URL}` by default. Every other provider's URL is fixed by the
+    catalog."""
     api_key: str | None = None
     """A `${VAR}` reference. Defaults to the provider's usual variable, e.g.
     `${OPENAI_API_KEY}`. Leave the variable unset or empty for an endpoint without

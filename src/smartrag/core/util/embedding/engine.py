@@ -22,7 +22,7 @@ from smartrag.core.errors import ConfigError, EmbedderUnavailable
 from smartrag.core.util.embedding.marking import Side, mark
 from smartrag.core.util.embedding.resolve import EmbeddingSpec
 from smartrag.core.util.embedding.transport import OnWait, SplitRequest, Transport
-from smartrag.core.util.embedding.wire import WIRES
+from smartrag.core.util.embedding.wire import WIRES, error_code
 from smartrag.core.util.refs import resolve_optional_ref, resolve_refs
 from smartrag.core.util.tokens import estimate_tokens
 
@@ -64,7 +64,8 @@ class HttpEmbedder:
             raise ConfigError(f"{spec.api_key} is empty or not set; {spec.provider_id} needs "
                               "an API key", {"provider_id": spec.provider_id})
         self.transport = Transport(api_key, spec.api_key, timeout=timeout, attempts=attempts,
-                                   detail=self.wire.error_detail, adaptive=adaptive)
+                                   detail=self.wire.error_detail, code=error_code,
+                                   adaptive=adaptive)
 
     @property
     def on_wait(self) -> OnWait | None:

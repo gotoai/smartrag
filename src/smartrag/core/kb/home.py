@@ -23,9 +23,11 @@ works inside one project.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import time
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -59,6 +61,8 @@ from smartrag.core.kb.models import (
     KbSummary,
     KbUpdated,
     KbVerified,
+    ProjectList,
+    ProjectSummary,
     RemoteInfo,
 )
 from smartrag.core.util.chunking import ChunkConfig
@@ -70,6 +74,9 @@ from smartrag.core.util.refs import ENV_REF
 HOME_ENV = "SMARTRAG_HOME"
 DEFAULT_HOME = "~/.smartrag"
 DEFAULT_PROJECT = 0
+_PROJECT_DIR = re.compile(r"0|[1-9][0-9]{0,254}")
+"""A project id has no upper bound of its own; 255 characters is the longest name a
+directory can have."""
 INDEX_FILE = "index.db"
 REINDEX_FILE = f"{INDEX_FILE}.reindex"
 """The new index while `kb reindex` builds it. A run that ends removes it."""
@@ -79,6 +86,20 @@ LOCAL_SUBDIRS = ("cache", "runs")
 def resolve_home(explicit: str | Path | None = None) -> Path:
     raw = explicit or os.environ.get(HOME_ENV) or DEFAULT_HOME
     return Path(raw).expanduser().absolute()
+
+
+def project_of(name: str) -> int | None:
+    """The project a directory name stands for, or None: `7` is one, `007` is not."""
+    return int(name) if _PROJECT_DIR.fullmatch(name) else None
+
+
+def list_projects(root: Path) -> ProjectList:
+    """Every project of the home, in the order of the ids, one without kbs included."""
+    ids = ([project_of(entry.name) for entry in root.iterdir() if entry.is_dir()]
+           if root.is_dir() else [])
+    return ProjectList(home=str(root), home_exists=root.is_dir(), projects=[
+        ProjectSummary(project=project, kbs=len(Home(root, project).kb_ids()))
+        for project in sorted(i for i in ids if i is not None)])
 
 
 class Home:
@@ -126,16 +147,16 @@ class Home:
 
     # --- kb list -------------------------------------------------------------------
 
+    def kb_ids(self) -> tuple[str, ...]:
+        if not self.project_dir.is_dir():
+            return ()
+        return tuple(sorted(entry.name for entry in self.project_dir.iterdir()
+                            if entry.is_dir() and ID_PATTERN.match(entry.name)
+                            and (entry / CONFIG_FILE).is_file()))
+
     def list(self) -> KbList:
-        kbs: list[KbSummary] = []
-        if self.project_dir.is_dir():
-            for entry in sorted(self.project_dir.iterdir()):
-                if not (entry.is_dir() and ID_PATTERN.match(entry.name)
-                        and (entry / CONFIG_FILE).is_file()):
-                    continue
-                kbs.append(self._summary(entry.name))
         return KbList(home=str(self.root), home_exists=self.root.is_dir(),
-                      project=self.project, kbs=kbs)
+                      project=self.project, kbs=[self._summary(kb) for kb in self.kb_ids()])
 
     def _summary(self, kb_id: str) -> KbSummary:
         try:
@@ -351,15 +372,17 @@ class Home:
             current = document.model.embedding
             assert current is not None
             provider = provider_id or current.provider_id
+            model = model_profile_id or current.model_profile_id
             same_provider = provider == current.provider_id
             settings = endpoint or EndpointSettings()
+            by_hand: dict[str, Any] = {}
             if same_provider:
                 settings = EndpointSettings(**{
                     name: getattr(current, name) if value is None else value
                     for name, value in settings.model_dump().items()})
+                by_hand = _custom_by_hand(current, model, settings.dialect)
             try:
-                embedding = _new_embedding(provider, model_profile_id or current.model_profile_id,
-                                           settings)
+                embedding = _new_embedding(provider, model, settings, by_hand)
                 embedding = embedding.model_copy(update={"parallelism": current.parallelism})
                 if same_provider and current.batch_size != embedding.batch_size:
                     embedding = EmbeddingConfig.model_validate(
@@ -398,17 +421,30 @@ class Home:
         return KbRemoved(kb=kb_id, path=str(kb_dir), index_deleted=index_existed)
 
 
-def _new_embedding(provider_id: str, model_profile_id: str,
-                   endpoint: EndpointSettings) -> EmbeddingConfig:
+def _custom_by_hand(current: EmbeddingConfig, model_profile_id: str,
+                    dialect: str | None) -> dict[str, Any]:
+    """What a custom endpoint's section holds that no option sets, kept while it still
+    applies: the prefix templates with their dialect, and the model's names with the model."""
+    kept: dict[str, Any] = {}
+    if dialect == current.dialect and current.prefix is not None:
+        kept["prefix"] = current.prefix.model_dump()
+    if model_profile_id == current.model_profile_id:
+        kept["model_canonical_name"] = current.model_canonical_name
+        kept["model_embedding_compatibility_id"] = current.model_embedding_compatibility_id
+    return {name: value for name, value in kept.items() if value is not None}
+
+
+def _new_embedding(provider_id: str, model_profile_id: str, endpoint: EndpointSettings,
+                   by_hand: dict[str, Any] | None = None) -> EmbeddingConfig:
     """A kb's embedding section. Each variable the provider reads is written out, so the
     file shows what to set; a URL from the catalog is not. A custom endpoint's model is
-    named by its id, unless the kb states another canonical name."""
+    named by its id, unless the kb states another canonical name (`by_hand`)."""
     if not model_profile_id.strip():
         raise InvalidRequest("give the model: its profile id, or a custom endpoint's model name")
     provider = catalog().get(provider_id)
     if provider is None:
         return EmbeddingConfig(provider_id=provider_id, model_profile_id=model_profile_id)
-    fields = endpoint.model_dump(exclude_none=True)
+    fields = {**(by_hand or {}), **endpoint.model_dump(exclude_none=True)}
     fields.setdefault("api_key", f"${{{provider.api_key_env}}}" if provider.api_key_env
                       else None)
     if provider.base_url is None:

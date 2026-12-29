@@ -42,6 +42,7 @@ def read_chunk(home: Home, kb_id: str, chunk_id: str, *, scope: ReadScope = "chu
         raise InvalidRequest("page must be 1 or more")
     kb = open_kb(home, kb_id, check_space=False)
     try:
+        kb.store.pin()
         select = _CHUNK_SQL
         anchor = kb.store.db.execute(select + "WHERE c.chunk_id = ?", (chunk_id,)).fetchone()
         if anchor is None:

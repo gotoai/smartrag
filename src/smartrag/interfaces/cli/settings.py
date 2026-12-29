@@ -25,3 +25,6 @@ class Settings(BaseSettings):
     console_port: int = Field(default=8610, ge=0, le=65535)
     console_token: SecretStr | None = None
     """The console's token. Unset or empty: `serve` generates one at each start."""
+    console_key_hint: str | None = Field(default=None, max_length=300)
+    """Where a user sets a provider's key, in place of the console's own advice to set the
+    variable and restart `serve`: for an app that starts `serve` and keeps the keys."""

@@ -5,14 +5,13 @@ vector space its config's model gives, and described. Managing kbs is not the ag
 job, so an unfinished or broken kb is simply absent. A kb being synced is still usable;
 so is one whose embedding endpoint is down (search falls back to keywords).
 
-The visible set is fixed when the server starts, since the server instructions and the
-`kb_id` enum are built from it, and re-checked on every call: a kb that stops
-qualifying is refused from then on, with the same `not_found` as a kb that never existed.
+They are looked up in the home at every call, never remembered: a kb created, described or
+first indexed while the server runs is there from then on, and one that stops qualifying is
+refused with the same `not_found` as a kb that never existed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
@@ -39,21 +38,15 @@ def agent_description(text: str) -> str:
 
 
 class AgentCatalog:
-    def __init__(self, home: Home, allow: Collection[str] | None = None) -> None:
+    def __init__(self, home: Home) -> None:
         self.home = home
-        self.allow = frozenset(allow) if allow else None
-        self.visible: tuple[str, ...] = tuple(kb.kb_id for kb in self.kbs(initial=True))
 
-    def kbs(self, *, initial: bool = False) -> list[AgentKb]:
-        """The usable kbs, in id order. After startup, only those visible since then."""
-        ids = [s.kb for s in self.home.list().kbs]
-        candidates = ids if initial else [i for i in ids if i in self.visible]
-        if self.allow is not None:
-            candidates = [i for i in candidates if i in self.allow]
-        return [kb for kb in map(self._usable, candidates) if kb is not None]
+    def kbs(self) -> list[AgentKb]:
+        """The kbs usable now, in id order."""
+        return [kb for kb in map(self._usable, self.home.kb_ids()) if kb is not None]
 
     def require(self, kb_id: str) -> AgentKb:
-        kb = self._usable(kb_id) if kb_id in self.visible else None
+        kb = self._usable(kb_id)
         if kb is None:
             raise NotFound(f"no knowledge base {kb_id!r}", {"kb": kb_id})
         return kb
@@ -65,6 +58,7 @@ class AgentCatalog:
                                  sources=[], filters=[])
         store = SqliteIndex.open(self.home.kb_dir(kb_id) / INDEX_FILE, readonly=True)
         try:
+            store.pin()
             rows = store.db.execute(
                 "SELECT source_id, file_type, COUNT(*) AS n, MIN(modified_ns) AS first, "
                 "MAX(modified_ns) AS last FROM documents WHERE status = 'ok' "

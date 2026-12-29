@@ -62,9 +62,10 @@ Quote any value that contains spaces, `*`, `!` or `$` in single quotes (`'*.pdf'
 
 ```
 smartrag run [--env FILE] [--home DIR] [--project N] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
-smartrag mcp [--env FILE] [--home DIR] [--project N] [--allow-kb ID]…
-smartrag serve [--env FILE] [--home DIR] [--host HOST] [--port PORT]
-               [--console=true|false] [--console-port PORT] [--log-level LEVEL]
+smartrag mcp [--env FILE] [--home DIR] [--project N]
+smartrag serve [--env FILE] [--home DIR] [--project N] [--host HOST] [--port PORT]
+               [--console=true|false] [--console-port PORT] [--kb-pages-only=true|false]
+               [--log-level LEVEL] [--exit-with-parent=true|false]
 smartrag version
 ```
 
@@ -80,9 +81,10 @@ smartrag version
   `$SMARTRAG_HOME`, else `~/.smartrag`.
 - `--project N` selects the project, a non-negative integer; the default is 0. A kb
   belongs to one project and lives in `<home>/<N>/<kb id>/`, so a kb id is unique within
-  its project only. A project is only this folder level: there are no project commands,
-  and `kb new` creates the folder when it is missing. Someone who works alone never needs
-  the option. `smartrag serve` works on project 0.
+  its project only. A project is only this folder level: [`project list`](#project-list)
+  shows the ones there are, and `kb new` creates the folder when it is missing. Someone who works alone never needs
+  the option. For `smartrag serve` it is different: without it, the web console covers
+  every project.
 - `--format text` (default) prints for people, errors on stderr. `--format json` prints one
   JSON document on stdout, also for a failure (`{"error": {"code", "message", "details"}}`);
   `kb sync` and `kb reindex` print [one per line](#kb-sync). A wrong command line (exit 2) is
@@ -140,7 +142,8 @@ kb. `kb list` and `kb status` show the mismatch.
 
 | Command | What it does |
 |---|---|
-| [`kb list`](#kb-list) | List the kbs of the project |
+| [`project list`](#project-list) | List the projects of the home |
+| [`kb list`](#kb-list) | List the kbs of one project |
 | [`kb new`](#kb-new) | Create a kb |
 | [`kb set`](#kb-set) | Change a kb's title or description, or its provider and model before the first sync |
 | [`kb verify`](#kb-verify) | Test the kb's embedding provider with one request |
@@ -158,6 +161,22 @@ kb. `kb list` and `kb status` show the mismatch.
 | [`source test`](#source-test) | Show which files a sync of a source would read |
 | [`provider list`](#provider-list) | List the embedding providers and models |
 
+### project commands
+
+#### `project list`
+
+```
+smartrag run project list
+```
+
+Lists every project of the home and how many kbs it holds, one without kbs included.
+`--project` makes no difference here.
+
+```sh
+smartrag run project list
+smartrag run --format json project list
+```
+
 ### kb commands
 
 #### `kb list`
@@ -166,13 +185,14 @@ kb. `kb list` and `kb status` show the mismatch.
 smartrag run kb list
 ```
 
-Lists the kbs of the project as a table: id, title, kind (`local` or `remote`), number of
+Lists the kbs of one project, 0 unless `--project` names another, as a table: id, title, kind (`local` or `remote`), number of
 sources, and state. The state is `ok`; `locked` (a sync or another writing command is running
 on the kb); `config_error`, followed by what is wrong in its `config.yaml`; or
 `version_mismatch`, when its index needs a [reindex](#versions).
 
 ```sh
 smartrag run kb list
+smartrag run --project 7 kb list
 smartrag run --format json kb list
 ```
 
@@ -182,6 +202,7 @@ smartrag run --format json kb list
 smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
                     [--provider PROVIDER_ID] [--model MODEL_PROFILE_ID]
                     [--base-url URL] [--api-key-env VAR] [--dimensions N] [--max-input-tokens N]
+                    [--embedding-dialect DIALECT]
                     [--chunk-target-tokens N] [--chunk-max-tokens N] [--chunk-min-tokens N]
 smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
                     --remote URL --token-env VAR [--remote-kb REMOTE_ID]
@@ -197,10 +218,11 @@ The first form makes a **local** kb: the index is built and kept on this machine
 | `--description TEXT` | empty | What the kb contains, at most 300 characters. Agents choose a kb by it and do not see a kb without one; set it later with `kb set` |
 | `--provider PROVIDER_ID` | `gotoai` | Local kb: the embedding provider, from `provider list` |
 | `--model MODEL_PROFILE_ID` | `ruri-v3-310m@8k` | Local kb: one of that provider's models, from `provider list`; for `custom`, the model name the endpoint takes |
-| `--base-url URL` | the catalog's | `gotoai` (your own OumiGo deployment) and `custom`: the endpoint's URL, or a `${VAR}` reference. `custom` defaults to `${SMARTRAG_EMBED_BASE_URL}` |
+| `--base-url URL` | `${SMARTRAG_EMBED_BASE_URL}` | `custom`: the endpoint's URL, or a `${VAR}` reference. Every other provider's URL is fixed |
 | `--api-key-env VAR` | the provider's usual variable | The environment variable that holds the provider's key (the name, not the key) |
 | `--dimensions N` | the model's | Shorter vectors, for a model that allows them; required for `custom` |
 | `--max-input-tokens N` | – | `custom`, required: the model's input limit in tokens |
+| `--embedding-dialect DIALECT` | `openai_plain` | `custom`: how the endpoint tells queries from documents. `openai_plain`: it does not; `openai_input_type`: by an `input_type` field, as OumiGo does. A third one, `openai_prefix`, is set in `config.yaml` ([Embedding providers](#embedding-providers)) |
 | `--chunk-target-tokens N` | 500 | Local kb: the chunk size aimed at, in tokens (50–8000) |
 | `--chunk-max-tokens N` | 768 | Local kb: the largest chunk (50–8000), not less than the target. With its heading path (up to half as much again) it must fit the model's input limit, so at most 5461 for an 8k model |
 | `--chunk-min-tokens N` | 80 | Local kb: the smallest chunk (50–8000), not greater than the target |
@@ -224,6 +246,7 @@ smartrag run kb new --kb hq-legal --remote https://rag.example.com --token-env H
 smartrag run kb set --kb ID [--title TEXT] [--description TEXT]
                     [--provider PROVIDER_ID] [--model MODEL_PROFILE_ID]
                     [--base-url URL] [--api-key-env VAR] [--dimensions N] [--max-input-tokens N]
+                    [--embedding-dialect DIALECT]
                     [--chunk-target-tokens N] [--chunk-max-tokens N] [--chunk-min-tokens N]
 ```
 
@@ -646,6 +669,7 @@ apart.
 - A pattern that matches a folder covers everything in it.
 - A later pattern wins over an earlier one. A pattern that starts with a literal `!` or
   `#` is written `\!` or `\#`.
+- A pattern that can match nothing, such as `a[` or `a//b`, is refused.
 - `--include`: a file is read when the list is empty or matches it. Folders are walked
   either way, since a file deeper down may match.
 - `--exclude`: a matched file is left out, and a matched folder is not walked at all. So
@@ -833,10 +857,10 @@ A kb picks a provider and one of its models from the catalog (`provider list`,
 
 | `provider_id` | Models | URL | Key |
 |---|---|---|---|
-| `gotoai` | `ruri-v3-310m@8k`, `harrier-oss-v1-0.6b@8k`, `harrier-oss-v1-0.6b@32k` | `https://embed.api.gotoai.com/v1`, or your own OumiGo deployment's | `${GOTOAI_EMBED_API_KEY}` |
+| `gotoai` | `ruri-v3-310m@8k`, `harrier-oss-v1-0.6b@32k` | fixed: `https://embed.api.gotoai.com/v1` ([documentation](https://docs.api.gotoai.com/)) | `${GOTOAI_EMBED_API_KEY}` |
 | `voyage_ai` | `voyage-4`, `voyage-4-lite`, `voyage-4-large` | fixed | `${VOYAGE_API_KEY}` |
 | `openai` | `text-embedding-3-small`, `text-embedding-3-large` | fixed | `${OPENAI_API_KEY}` |
-| `google_gemini` | `gemini-embedding-2` | fixed | `${GEMINI_API_KEY}` |
+| `google_gemini` | `gemini-embedding-2` | fixed | `${GOOGLE_API_KEY}` |
 | `cohere` | `embed-v5.0-pro`, `embed-v5.0-fast` (one vector space) | fixed | `${COHERE_API_KEY}` |
 | `mistral` | `mistral-embed` | fixed | `${MISTRAL_API_KEY}` |
 | `custom` | any OpenAI-compatible endpoint, described in the config | `${SMARTRAG_EMBED_BASE_URL}` | `${SMARTRAG_EMBED_API_KEY}` |
@@ -851,22 +875,38 @@ embedding:
 
 - The index records its **vector space**: the model's compatibility id, the dimensions, and how
   queries and documents are marked. A model in another space needs `kb reindex`; one
-  in the same space (harrier `@32k` → `@8k`, `voyage-4` → `voyage-4-lite`) needs nothing.
-- Only `gotoai` and `custom` take a `base_url`: `gotoai` uses GotoAI's endpoint unless the kb
-  names its own OumiGo deployment (`base_url: ${GOTOAI_EMBED_BASE_URL}`, say), and `custom`
-  uses `${SMARTRAG_EMBED_BASE_URL}` unless the kb names one. A cloud provider's URL is fixed,
-  so its key cannot be sent elsewhere. A cloud provider without its key fails before sending anything;
-  a GotoAI or custom endpoint without authentication simply gets no Authorization header.
+  in the same space (`voyage-4` → `voyage-4-lite`) needs nothing.
+- Only `custom` takes a `base_url`, `${SMARTRAG_EMBED_BASE_URL}` unless the kb names one. Every
+  other provider's URL is fixed, so its key cannot be sent elsewhere, and without its key it
+  fails before sending anything. A custom endpoint without authentication simply gets no
+  Authorization header.
 - **Rate limits** (`kb sync`, `reindex`; on by default, `--adapt-to-rate-limit=false`
-  turns it off): a 429, or GotoAI's 503 while a model starts, is waited out (`Retry-After`, or
+  turns it off): a 429, or a 503 while a model starts, is waited out (`Retry-After`, or
   a backoff doubling from 2 s to 60 s, for up to 10 minutes per request); a request still
   refused after a minute is split in halves, and later ones stay that small; fewer requests
   are kept in flight. The progress line shows each wait, the report counts them. Search does
   not wait them out: after two more tries (one in the MCP server) it falls back to keyword
-  results, and a `vector` search fails.
+  results, and a `vector` search fails. A 429 that means the account has no credit left
+  (`insufficient_quota`) is not waited out: the run stops at once.
 - `custom` also states `model_canonical_name`, `dimensions`, `max_input_tokens` and how it
   marks queries: `dialect: openai_plain` (default), `openai_input_type`, or `openai_prefix`
   with `prefix: {query: "…{text}", document: "…{text}"}`.
+- **Your own [OumiGo](https://github.com/gotoai/oumigo) deployment** is a `custom` endpoint
+  that marks by `input_type`. With the names below it gives the same vector space as `gotoai`,
+  so an index can move between the two without a reindex:
+
+  ```yaml
+  embedding:
+    provider_id: custom
+    model_profile_id: ruri-v3-310m@8k
+    base_url: http://127.0.0.1:9000/v1
+    api_key: ${SMARTRAG_EMBED_API_KEY}
+    dialect: openai_input_type
+    model_canonical_name: GotoAI-Inc/ruri-v3-310m-mirror
+    model_embedding_compatibility_id: cl-nagoya/ruri-v3-310m
+    dimensions: 768
+    max_input_tokens: 8192
+  ```
 
 ## Web API (query plane)
 
@@ -905,12 +945,13 @@ Open the printed address to sign in; the token is exchanged for a session cookie
 the address bar. An address without the token shows a box to enter it. The console's pages
 are in Japanese. So far:
 
-- **知識ベース一覧** (kbs): each kb with its state (正常, 使用中 and by which command,
+- **知識ベース一覧** (kbs): the kbs of every project, grouped by project once a project
+  other than 0 has one; each kb with its state (正常, 使用中 and by which command,
   設定エラー and why, 再作成が必要 when [another version](#versions) built its index). A
   kb's id opens its page, unless its config has an error.
 - **知識ベースを新規作成** opens, in a new tab, the page that creates a kb as `kb new` does:
-  基本情報 (id, title, description, local or remote) and 埋込APIプロバイダー (the provider,
-  its model, and for a custom endpoint its URL, key variable, dimensions and input limit)
+  基本情報 (project, 0 unless changed; id, title, description; a remote kb is made with `kb new`) and 埋込APIプロバイダー (the provider,
+  its model, and for a custom endpoint its URL, key variable, dimensions, input limit and dialect)
   and チャンク設定 (the three chunk sizes).
   After 作成 the tab shows the new kb's page. There, 基本情報's 編集 makes the title and
   description editable, and the provider, model and chunk sizes can be changed until the
@@ -918,8 +959,9 @@ are in Japanese. So far:
   `source add` does: an id, a folder on the server (typed, or picked in a folder browser)
   with its attributes folder `<folder>/.attributes/` shown and checked (a missing one is fine),
   and the file types to take (all by default), which become include or exclude patterns.
-  Until a source's first indexing, its row offers 対応ファイル種類を編集 and リストから削除;
-  after it, the row shows how many documents it has in the index. データ属性を確認 shows the
+  Each source's row offers 対応ファイル種類を編集 and リストから削除, and shows how many
+  documents it has in the index, if any. New file types reach the index with the next sync;
+  a removed source's documents leave it at once, after a confirmation. データ属性を確認 shows the
   source's attributes and what its `schema.json` says about them.
   インデックス builds and updates the index as `kb sync` and `kb reindex` do, in
   the background, with a progress bar updated every 10 seconds, 一時停止 and 再開, 中止, and the history of
@@ -929,11 +971,15 @@ are in Japanese. So far:
 
 | Option | Variable | Default | Meaning |
 |---|---|---|---|
+| `--project N` | – | every project | Limit the console to this project. Its pages then do not name the project, a new kb goes into it, and pages of other projects are not found |
 | `--host HOST` | `SMARTRAG_HOST` | `127.0.0.1` | The loopback address both servers bind |
 | `--port PORT` | `SMARTRAG_PORT` | `8710` | The query plane's port. Nothing listens on it yet |
 | `--console=true\|false` | `SMARTRAG_CONSOLE` | `true` | Start the console. `false` leaves nothing to serve until the query plane is served |
 | `--console-port PORT` | `SMARTRAG_CONSOLE_PORT` | `8610` | The console's port; it must differ from `--port` |
+| `--kb-pages-only=true\|false` | – | `false` | `true`: serve only the pages of single kbs, `/projects/N/kbs/ID`. The list, the new-kb form, the settings page and ログアウト are gone. For an app that lists, creates and removes the kbs itself and opens a kb's page |
 | `--log-level LEVEL` | – | `info` | How much `serve` logs, on stderr |
+| `--exit-with-parent=true\|false` | – | `false` | `true`: stop cleanly, with any running index task, when stdin closes. For an app that starts `serve` |
+| – | `SMARTRAG_CONSOLE_KEY_HINT` | – | One sentence, at most 300 characters, shown where the console says how to set a provider's key. For an app that starts `serve` and keeps the keys itself |
 | – | `SMARTRAG_CONSOLE_TOKEN` | generated at each start | The token, at least 32 characters. When set, `serve` prints the address without it |
 
 - **Loopback only, always with a token.** Whoever holds the token can do what
@@ -948,7 +994,7 @@ are in Japanese. So far:
 ## MCP server (agents)
 
 ```sh
-smartrag mcp [--env FILE] [--home DIR] [--project N] [--allow-kb ID]...     # MCP over stdio; spawned by the MCP host
+smartrag mcp [--env FILE] [--home DIR] [--project N]     # MCP over stdio; spawned by the MCP host
 ```
 
 | Tool | Purpose |
@@ -961,9 +1007,14 @@ smartrag mcp [--env FILE] [--home DIR] [--project N] [--allow-kb ID]...     # MC
 - **Read-only.** Agents never sync or change a kb.
 - **Agents see only usable kbs:** local, with a description and at least one indexed
   document, in the configured model's vector space, and built by a compatible
-  [version](#versions). The set is fixed at startup (it is in the server instructions and
-  the `kb_id` enum) and re-checked on every call; any other kb id is refused as `not_found`.
-  `--allow-kb` narrows it further.
+  [version](#versions). They are looked up at every call: a kb created or first indexed
+  while the server runs is offered without a restart, and any other kb id is refused as
+  `not_found`. The server instructions name the kbs of the start and point to `list_kbs`.
+  Limiting an agent to some of them is left to the app that runs the server.
+- **One process can serve many chats.** Calls run side by side, on the same kb too, and
+  during a sync, which they see as far as it has committed. Each call sees one state of the
+  index throughout. A passage that a sync replaced is refused as `chunk_superseded`, and a
+  cursor from before the sync as `cursor_expired`: search again.
 - **Citations carry the document's full path** (`file_path`), unless the kb's config sets
   `agent.show_paths: false`, and its `link`; error messages never carry paths. Titles are
   cut to file names. Compact results carry neither attributes nor `file_path`; `read`

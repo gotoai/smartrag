@@ -56,7 +56,7 @@ def synced(home, tmp_path):
 def test_reindex_is_how_a_kb_changes_its_model(home, synced):
     path = home.project_dir / "legal" / "config.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace(
-        "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@8k"), encoding="utf-8")
+        "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@32k"), encoding="utf-8")
     with pytest.raises(ConfigError, match="reindex --kb <id>"):
         sync_kb(home, "legal", embedder=Embedder())
     embedder = Embedder()
@@ -117,7 +117,7 @@ def _switch_to_harrier(home):
     """Another vector space."""
     path = home.project_dir / "legal" / "config.yaml"
     path.write_text(path.read_text(encoding="utf-8").replace(
-        "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@8k"), encoding="utf-8")
+        "ruri-v3-310m@8k", "harrier-oss-v1-0.6b@32k"), encoding="utf-8")
 
 
 def _meta(home, key):

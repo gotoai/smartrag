@@ -12,16 +12,17 @@ import textwrap
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from multiprocessing import connection
 
 import pytest
 from typer.testing import CliRunner
 
 from smartrag.core.errors import InvalidRequest
 from smartrag.core.indexing.sync import sync_kb
-from smartrag.core.kb.models import EndpointSettings
 from smartrag.core.operations import Home, add_source
 from smartrag.core.util.embedding.pool import EmbedPool
 from smartrag.core.util.indexdb import SqliteIndex
+from tests.own_endpoint import KEY_ENV, URL_ENV, own_endpoint
 
 
 def _vector(text: str) -> list[float]:
@@ -92,8 +93,8 @@ def endpoint(monkeypatch):
     state = _Endpoint(delay=0.2)
     server = ThreadingHTTPServer(("127.0.0.1", 0), state.handler())
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setenv("GOTOAI_EMBED_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
-    monkeypatch.delenv("GOTOAI_EMBED_API_KEY", raising=False)
+    monkeypatch.setenv(URL_ENV, f"http://127.0.0.1:{server.server_port}/v1")
+    monkeypatch.delenv(KEY_ENV, raising=False)
     try:
         yield state
     finally:
@@ -102,7 +103,7 @@ def endpoint(monkeypatch):
 
 def _new_kb(home: Home, kb: str, docs, parallelism: int) -> None:
     """A kb sending one chunk per request, so each document makes several requests."""
-    home.new(kb, endpoint=EndpointSettings(base_url="${GOTOAI_EMBED_BASE_URL}"))
+    home.new(kb, **own_endpoint())
     path = home.kb_dir(kb) / "config.yaml"
     text = path.read_text(encoding="utf-8")
     text = text.replace("batch_size: 32", "batch_size: 1")
@@ -255,7 +256,10 @@ def test_closing_with_requests_in_flight_stops_the_workers_at_once():
     started = time.monotonic()
     pool.close()
     assert time.monotonic() - started < 10
-    assert not any(process.is_alive() for process in processes)
+    # Not `is_alive()`: it can say yes for a moment after the pool's own thread has
+    # collected the ended process.
+    sentinels = [process.sentinel for process in processes]
+    assert all(connection.wait([sentinel], timeout=0) for sentinel in sentinels)
 
 
 class _Sleeper:

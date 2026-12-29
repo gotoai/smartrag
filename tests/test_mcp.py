@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 
+import anyio
 from mcp import Client, StdioServerParameters
 
+from smartrag.core.indexing.sync import sync_kb
 from smartrag.core.operations import Home
 from smartrag.interfaces.agent import QueryEmbedders
 from smartrag.interfaces.mcp import build_server
@@ -19,7 +22,7 @@ def _server(home):
     return build_server(home, embedders=QueryEmbedders(lambda _config: CharEmbedder()))
 
 
-async def test_read_only_tools_with_a_kb_id_enum(agent_home):
+async def test_read_only_tools(agent_home):
     async with Client(_server(agent_home)) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
     assert set(tools) == TOOLS
@@ -27,7 +30,8 @@ async def test_read_only_tools_with_a_kb_id_enum(agent_home):
         assert tool.annotations.read_only_hint and tool.annotations.idempotent_hint
         assert tool.annotations.destructive_hint is False and tool.output_schema
         if tool.name != "list_kbs":
-            assert tool.input_schema["properties"]["kb_id"]["enum"] == ["legal"]
+            kb_id = tool.input_schema["properties"]["kb_id"]
+            assert kb_id["type"] == "string" and "enum" not in kb_id  # kbs come and go
     search = tools["search"].input_schema["properties"]
     assert set(search) == {"kb_id", "query", "k", "cursor", "source", "file_type",
                            "modified_after", "modified_before", "attributes", "partition_by",
@@ -85,11 +89,42 @@ async def test_failures_are_results_the_model_reads(agent_home):
 
 async def test_starts_with_no_home(tmp_path):
     async with Client(_server(Home(tmp_path / "missing"))) as client:
-        assert "No knowledge bases are available yet." in (client.instructions or "")
-        tools = {t.name: t for t in (await client.list_tools()).tools}
-        assert "enum" not in tools["search"].input_schema["properties"]["kb_id"]
+        assert "No knowledge bases were available" in (client.instructions or "")
         listed = await client.call_tool("list_kbs", {})
     assert listed.structured_content == {"kbs": []}
+
+
+async def test_a_kb_indexed_while_the_server_runs_is_offered(agent_home):
+    async with Client(_server(agent_home)) as client:
+        assert "- later:" not in client.instructions and "list_kbs gives" in client.instructions
+        sync_kb(agent_home, "later", embedder=CharEmbedder())
+        listed = await client.call_tool("list_kbs", {})
+        found = await client.call_tool("search", {"kb_id": "later", "query": "相続税"})
+    assert [kb["kb_id"] for kb in listed.structured_content["kbs"]] == ["later", "legal"]
+    assert not found.is_error and found.structured_content["results"]
+
+
+async def test_calls_run_side_by_side(agent_home):
+    """Every search waits in the embedder until all of them, and a list_kbs, are there."""
+    together = threading.Barrier(5)
+
+    class Waiting(CharEmbedder):
+        def embed(self, texts, side):
+            together.wait(timeout=20)
+            return super().embed(texts, side)
+
+    server = build_server(agent_home, embedders=QueryEmbedders(lambda _config: Waiting()))
+    found = []
+    async with Client(server) as client, anyio.create_task_group() as calls:
+        async def search(query):
+            found.append(await client.call_tool("search", {"kb_id": "legal", "query": query}))
+
+        for query in ("相続税", "賃金", "電子申告", "休暇"):
+            calls.start_soon(search, query)
+        assert not (await client.call_tool("list_kbs", {})).is_error
+        await anyio.to_thread.run_sync(together.wait)
+    assert len(found) == 4
+    assert all(r.structured_content["search_mode"] == "hybrid" for r in found)
 
 
 async def test_stdio_carries_only_the_protocol(agent_home):
@@ -98,7 +133,7 @@ async def test_stdio_carries_only_the_protocol(agent_home):
     the search falls back to keywords, as it would with the endpoint down."""
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "smartrag", "mcp", "--home", str(agent_home.root), "--allow-kb", "legal"])
+        args=["-m", "smartrag", "mcp", "--home", str(agent_home.root)])
     async with Client(params) as client:
         assert "- legal:" in (client.instructions or "")
         assert {t.name for t in (await client.list_tools()).tools} == TOOLS

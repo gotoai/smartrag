@@ -2,6 +2,9 @@
 {% block title %}ログイン{% endblock %}
 {% block solo %}
 <form method="post" action="/sign-in" class="sign-in">
+  {% if back %}
+  <input type="hidden" name="back" value="{{ back }}">
+  {% endif %}
   <label for="token">トークン</label>
   <div class="row">
     <input id="token" name="token" type="password" autocomplete="off" required autofocus>

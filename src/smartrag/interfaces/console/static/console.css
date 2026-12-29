@@ -88,6 +88,7 @@ h1 { font-size: 1.35rem; margin: 0.25rem 0; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; font-size: 0.85rem; }
+th.group { padding-top: 1.25rem; color: inherit; font-weight: 600; font-size: 1rem; }
 .nowrap, th { white-space: nowrap; }
 .title-cell { min-width: 8rem; }
 .num { text-align: right; }
@@ -129,8 +130,6 @@ button, .button {
 .req { font-size: 0.75rem; font-weight: 400; color: var(--bad); margin-left: 0.4rem; }
 .hint { color: var(--muted); font-size: 0.85rem; margin: 0.25rem 0 0; }
 .actions { display: flex; align-items: center; gap: 1rem; }
-.sections:has(#kind-local:checked) .remote-only,
-.sections:has(#kind-remote:checked) .local-only { display: none; }
 
 h2 { font-size: 1.1rem; margin: 0 0 1rem; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; max-width: 40rem; margin-bottom: 1rem; }

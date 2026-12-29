@@ -96,15 +96,31 @@ def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int 
               top, compact)
     kb = open_kb(home, kb_id, check_space=True)
     try:
-        generation = kb.store.generation()
         bound = request_binding("kb-search", kb_id, query, filters.model_dump(mode="json"),
                                 search_mode, group_by, max_per_doc, partition_by, top)
-        offset = (decode_cursor(cursor, bound, generation) if cursor
+        offset = (decode_cursor(cursor, bound, kb.store.generation()) if cursor
                   else ((page or 1) - 1) * limit)
         depth = PARTITION_DEPTH_CAP if partition_by else DEPTH_CAP
         if offset >= depth:
             raise InvalidRequest(f"results are available to a depth of {depth}; "
                                  "refine the query instead of paging further")
+        # Before the index is pinned, so that a slow endpoint does not hold it.
+        q: np.ndarray | None = None
+        fallback_reason: str | None = None
+        ran: SearchMode = search_mode
+        if search_mode in ("hybrid", "vector"):
+            try:
+                q = _query_vector(kb, query, embedder)
+            except EmbedderUnavailable as exc:
+                if search_mode == "vector":
+                    raise
+                fallback_reason = f"the embedding endpoint is unavailable ({exc.message}); " \
+                                  "keyword results only"
+                ran = "keyword"
+        kb.store.pin()
+        generation = kb.store.generation()
+        if cursor:
+            decode_cursor(cursor, bound, generation)  # a sync may have ended meanwhile
         where, args = filter_sql(filters)
         if filters.attributes:
             clause, extra = documents_clause(
@@ -124,19 +140,10 @@ def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int 
                 if split is not None or not filters.is_empty() else None)
 
         keyword = vector = _NONE
-        fallback_reason: str | None = None
-        ran: SearchMode = search_mode
         if search_mode in ("hybrid", "keyword"):
             keyword = _keyword(kb, query, pool, left)
-        if search_mode in ("hybrid", "vector"):
-            try:
-                vector = _vector(kb, query, pool, left, embedder)
-            except EmbedderUnavailable as exc:
-                if search_mode == "vector":
-                    raise
-                fallback_reason = f"the embedding endpoint is unavailable ({exc.message}); " \
-                                  "keyword results only"
-                ran = "keyword"
+        if q is not None:
+            vector = _vector(kb, q, pool, left)
 
         per_doc = 1 if group_by == "document" else max_per_doc
         need = offset + limit + 1
@@ -258,15 +265,13 @@ def _keyword(kb: OpenKb, query: str, pool: int | None, left: _Chunks | None) -> 
     return ranked if pool is None else ranked[:pool]
 
 
-def _vector(kb: OpenKb, query: str, pool: int | None, left: _Chunks | None,
-            embedder: Embedder | None) -> np.ndarray:
-    """The `pool` chunks nearest the query among those left, or all of them when `pool`
-    is None."""
+def _query_vector(kb: OpenKb, query: str, embedder: Embedder | None) -> np.ndarray | None:
+    """The query's unit vector; None when the index holds no vectors to compare it with."""
+    if kb.store.db.execute(
+            "SELECT 1 FROM chunks WHERE embedding IS NOT NULL LIMIT 1").fetchone() is None:
+        return None
     assert kb.config.embedding is not None
     space = resolve(kb.config.embedding).space.key
-    vectors = load_vectors(kb.store, kb.kb_dir / "cache", space)
-    if not vectors.rows:
-        return _NONE
     cache = QueryVectorCache(kb.kb_dir / "cache")
     q = cache.get(space, query)
     if q is None:
@@ -274,11 +279,20 @@ def _vector(kb: OpenKb, query: str, pool: int | None, left: _Chunks | None,
             embedder = open_embedder(kb.config.embedding)
         q = np.asarray(embedder.embed([query], "query")[0], dtype=np.float32)
         cache.put(space, query, q)
+    return q / (float(np.linalg.norm(q)) or 1.0)
+
+
+def _vector(kb: OpenKb, q: np.ndarray, pool: int | None, left: _Chunks | None) -> np.ndarray:
+    """The `pool` chunks nearest the query among those left, or all of them when `pool`
+    is None."""
+    assert kb.config.embedding is not None
+    vectors = load_vectors(kb.store, kb.kb_dir / "cache", resolve(kb.config.embedding).space.key)
+    if not vectors.rows:
+        return _NONE
     if q.shape[0] != vectors.dimensions:
         raise ConfigError(f"the query vector has {q.shape[0]} dimensions but the index holds "
                           f"{vectors.dimensions}")
-    norm = float(np.linalg.norm(q))
-    return np.asarray(vectors.top(q / (norm or 1.0), vectors.rows if pool is None else pool,
+    return np.asarray(vectors.top(q, vectors.rows if pool is None else pool,
                                   None if left is None else left.ids), dtype=np.int64)
 
 

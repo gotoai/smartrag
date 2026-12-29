@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import sys
-import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
@@ -38,6 +37,7 @@ from smartrag.core.operations import (
     KbStatus,
     KbUpdated,
     KbVerified,
+    ProjectList,
     ProviderList,
     SearchFilter,
     SourceAdded,
@@ -47,6 +47,7 @@ from smartrag.core.operations import (
     SourceUpdated,
     SyncReport,
     add_source,
+    list_projects,
     list_sources,
     provider_list,
     read_chunk,
@@ -75,16 +76,20 @@ from smartrag.interfaces.cli.output import (
     invoke,
     table,
 )
+from smartrag.interfaces.cli.parent import stop_when_stdin_closes
 from smartrag.interfaces.cli.progress import ProgressBar, progress_lines
 
 run_app = typer.Typer(help="Run one command and exit (non-interactive).",
                       no_args_is_help=True, add_completion=False)
+project_app = typer.Typer(help="Projects: the numbered groups the kbs are in.",
+                          no_args_is_help=True)
 kb_app = typer.Typer(help="Knowledge bases: list, create, inspect, remove.",
                      no_args_is_help=True)
 source_app = typer.Typer(help="A kb's sources: the places in a storage that `sync` follows.",
                          no_args_is_help=True)
 provider_app = typer.Typer(help="Embedding providers and their models (the catalog).",
                            no_args_is_help=True)
+run_app.add_typer(project_app, name="project")
 run_app.add_typer(kb_app, name="kb")
 run_app.add_typer(source_app, name="source")
 run_app.add_typer(provider_app, name="provider")
@@ -93,8 +98,8 @@ run_app.add_typer(provider_app, name="provider")
 @run_app.callback()
 def run_options(
     ctx: typer.Context,
-    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs "
-                                                   "[default: $SMARTRAG_HOME or ~/.smartrag]"),
+    home: Path = typer.Option(None, "--home", help="Folder holding all projects and kbs.",
+                                show_default="$SMARTRAG_HOME or ~/.smartrag"),
     project: int = typer.Option(0, "--project", min=0, metavar="N",
                                 help="The project the kbs belong to: a non-negative integer."),
     output: OutputFormat = typer.Option(OutputFormat.text, "--format",
@@ -112,6 +117,23 @@ def _state(ctx: typer.Context) -> RunState:
     return state
 
 
+class EmbeddingDialect(str, Enum):
+    """`embedding.dialect`, but for `openai_prefix`, whose templates config.yaml holds."""
+
+    openai_plain = "openai_plain"
+    openai_input_type = "openai_input_type"
+
+
+# --- project -------------------------------------------------------------------------
+
+
+@project_app.command("list")
+def project_list(ctx: typer.Context) -> None:
+    """List every project of the home, whatever --project says."""
+    state = _state(ctx)
+    invoke(state, lambda: list_projects(state.home.root), _render_project_list)
+
+
 # --- kb ------------------------------------------------------------------------------
 
 
@@ -127,7 +149,7 @@ def kb_new(
     ctx: typer.Context,
     kb: str = typer.Option(..., "--kb", help="Id of the new kb: lowercase letters, digits, "
                                              "'-', '_'. Also its folder name."),
-    title: str = typer.Option(None, "--title", help="Display name [default: the id]."),
+    title: str = typer.Option(None, "--title", help="Display name.", show_default="the id"),
     description: str = typer.Option("", "--description",
                                     help="What the kb contains; agents choose kbs by it."),
     provider: str = typer.Option(DEFAULT_PROVIDER, "--provider",
@@ -136,39 +158,47 @@ def kb_new(
                               help="The provider's model profile id (local kb); for custom, "
                                    "the model name the endpoint takes."),
     base_url: str = typer.Option(None, "--base-url",
-                                 help="gotoai (your own OumiGo) and custom: the endpoint's URL, "
-                                      "or a ${VAR} reference."),
+                                 help="custom: the endpoint's URL, or a ${VAR} reference.",
+                                 show_default="${SMARTRAG_EMBED_BASE_URL}"),
     api_key_env: str = typer.Option(None, "--api-key-env",
                                     help="The environment variable holding the provider's key "
-                                         "(the name, not the key) [default: the provider's "
-                                         "usual variable]."),
+                                         "(the name, not the key).",
+                                    show_default="the provider's usual variable"),
     dimensions: int = typer.Option(None, "--dimensions", min=1,
                                    help="Vector size: shorter vectors for a model that allows "
                                         "them; required for custom."),
     max_input_tokens: int = typer.Option(None, "--max-input-tokens", min=1,
                                          help="custom, required: the model's input limit in "
                                               "tokens."),
+    embedding_dialect: EmbeddingDialect = typer.Option(
+        None, "--embedding-dialect",
+        help="custom: how the endpoint tells queries from documents. openai_plain: it does "
+             "not; openai_input_type: by an input_type field, as OumiGo does.",
+        show_default="openai_plain"),
     chunk_target: int = typer.Option(None, "--chunk-target-tokens", min=CHUNK_TOKENS_LOW,
                                      max=CHUNK_TOKENS_HIGH,
-                                     help="Chunk size aimed at, in tokens [default: 500]."),
+                                     help="Chunk size aimed at, in tokens.", show_default="500"),
     chunk_max: int = typer.Option(None, "--chunk-max-tokens", min=CHUNK_TOKENS_LOW,
                                   max=CHUNK_TOKENS_HIGH,
                                   help="Largest chunk, not less than the target; with its "
-                                       "heading path it must fit the model [default: 768]."),
+                                       "heading path it must fit the model.",
+                                  show_default="768"),
     chunk_min: int = typer.Option(None, "--chunk-min-tokens", min=CHUNK_TOKENS_LOW,
                                   max=CHUNK_TOKENS_HIGH,
-                                  help="Smallest chunk, not greater than the target "
-                                       "[default: 80]."),
+                                  help="Smallest chunk, not greater than the target.",
+                                  show_default="80"),
     remote: str = typer.Option(None, "--remote",
                                help="Make a remote kb: the https:// URL of its Smart RAG server."),
     remote_kb: str = typer.Option(None, "--remote-kb",
-                                  help="The kb's id on the remote server [default: --kb]."),
+                                  help="The kb's id on the remote server.",
+                                  show_default="the --kb id"),
     token_env: str = typer.Option(None, "--token-env",
                                   help="Environment variable holding your token for --remote."),
 ) -> None:
     """Create a kb: its folder and config.yaml."""
     state = _state(ctx)
-    endpoint = _endpoint(base_url, api_key_env, dimensions, max_input_tokens)
+    endpoint = _endpoint(base_url, api_key_env, dimensions, max_input_tokens,
+                         embedding_dialect)
     chunk = _chunk(chunk_target, chunk_max, chunk_min)
     invoke(state, lambda: state.home.new(kb, title=title, description=description,
                                          provider_id=provider, model_profile_id=model,
@@ -184,13 +214,15 @@ def _chunk(target: int | None, largest: int | None,
 
 
 def _endpoint(base_url: str | None, api_key_env: str | None, dimensions: int | None,
-              max_input_tokens: int | None) -> EndpointSettings | None:
+              max_input_tokens: int | None,
+              dialect: EmbeddingDialect | None) -> EndpointSettings | None:
     if api_key_env is not None and not ENV_REF.match(f"${{{api_key_env}}}"):
         raise typer.BadParameter("give the variable's name, e.g. MY_EMBED_KEY",
                                  param_hint="--api-key-env")
     settings = EndpointSettings(base_url=base_url,
                                 api_key=f"${{{api_key_env}}}" if api_key_env else None,
-                                dimensions=dimensions, max_input_tokens=max_input_tokens)
+                                dimensions=dimensions, max_input_tokens=max_input_tokens,
+                                dialect=dialect.value if dialect else None)
     return settings if settings.model_dump(exclude_none=True) else None
 
 
@@ -208,34 +240,38 @@ def kb_set(
     model: str = typer.Option(None, "--model",
                               help="Another model; only before the first sync."),
     base_url: str = typer.Option(None, "--base-url",
-                                 help="gotoai (your own OumiGo) and custom: the endpoint's URL, "
-                                      "or a ${VAR} reference."),
+                                 help="custom: the endpoint's URL, or a ${VAR} reference."),
     api_key_env: str = typer.Option(None, "--api-key-env",
                                     help="The environment variable holding the provider's key "
-                                         "(the name, not the key) [default: the provider's "
-                                         "usual variable]."),
+                                         "(the name, not the key)."),
     dimensions: int = typer.Option(None, "--dimensions", min=1,
                                    help="Vector size: shorter vectors for a model that allows "
                                         "them; required for custom."),
     max_input_tokens: int = typer.Option(None, "--max-input-tokens", min=1,
                                          help="custom, required: the model's input limit in "
                                               "tokens."),
+    embedding_dialect: EmbeddingDialect = typer.Option(
+        None, "--embedding-dialect",
+        help="custom: how the endpoint tells queries from documents. openai_plain: it does "
+             "not; openai_input_type: by an input_type field, as OumiGo does."),
     chunk_target: int = typer.Option(None, "--chunk-target-tokens", min=CHUNK_TOKENS_LOW,
                                      max=CHUNK_TOKENS_HIGH,
-                                     help="Chunk size aimed at, in tokens [default: 500]."),
+                                     help="Chunk size aimed at, in tokens."),
     chunk_max: int = typer.Option(None, "--chunk-max-tokens", min=CHUNK_TOKENS_LOW,
                                   max=CHUNK_TOKENS_HIGH,
                                   help="Largest chunk, not less than the target; with its "
-                                       "heading path it must fit the model [default: 768]."),
+                                       "heading path it must fit the model."),
     chunk_min: int = typer.Option(None, "--chunk-min-tokens", min=CHUNK_TOKENS_LOW,
                                   max=CHUNK_TOKENS_HIGH,
-                                  help="Smallest chunk, not greater than the target "
-                                       "[default: 80]."),
+                                  help="Smallest chunk, not greater than the target."),
 ) -> None:
     """Change a kb's title or description, or its provider, model and chunk sizes until its
-    first sync, in config.yaml, keeping your comments and formatting."""
+    first sync, in config.yaml, keeping your comments and formatting. An option left out
+    keeps its value; with another provider, the endpoint options start from that provider's
+    defaults."""
     state = _state(ctx)
-    endpoint = _endpoint(base_url, api_key_env, dimensions, max_input_tokens)
+    endpoint = _endpoint(base_url, api_key_env, dimensions, max_input_tokens,
+                         embedding_dialect)
     chunk = _chunk(chunk_target, chunk_max, chunk_min)
     embedding = (provider is not None or model is not None or endpoint is not None
                  or chunk is not None)
@@ -310,7 +346,7 @@ def kb_sync(
     ctx: typer.Context,
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
     source: str = typer.Option(None, "--source",
-                               help="Sync only this source [default: all]."),
+                               help="Sync only this source.", show_default="all"),
     dry_run: bool = typer.Option(False, "--dry-run",
                                  help="List, extract and chunk; embed and write nothing."),
     exit_with_parent: TrueFalse = typer.Option(
@@ -322,8 +358,8 @@ def kb_sync(
     embedding_parallelism: int = typer.Option(
         None, "--embedding-parallelism", min=1, max=MAX_EMBEDDING_PARALLELISM, metavar="N",
         help="Embedding requests in flight at once, each in a worker process; raise it for "
-             "a remote endpoint [default: $SMARTRAG_EMBEDDING_PARALLELISM, else the "
-             "kb's embedding.parallelism]."),
+             "a remote endpoint.",
+        show_default="$SMARTRAG_EMBEDDING_PARALLELISM, else the kb's embedding.parallelism"),
     adapt_to_rate_limit: TrueFalse = typer.Option(
         TrueFalse.true, "--adapt-to-rate-limit", case_sensitive=False,
         help="true: wait out the provider's rate limits (429, or 503 while a model starts): "
@@ -337,7 +373,7 @@ def kb_sync(
     3 done, but some files were skipped or failed; 130 interrupted. Running it again resumes where an interrupted sync stopped."""
     state = _state(ctx)
     if exit_with_parent:
-        _stop_when_stdin_closes()
+        stop_when_stdin_closes()
     try:
         with _progress(state, refresh) as progress:
             report = sync_kb(state.home, kb, source=source, dry_run=dry_run,
@@ -384,8 +420,8 @@ def kb_reindex(
     embedding_parallelism: int = typer.Option(
         None, "--embedding-parallelism", min=1, max=MAX_EMBEDDING_PARALLELISM, metavar="N",
         help="Embedding requests in flight at once, each in a worker process; raise it for "
-             "a remote endpoint [default: $SMARTRAG_EMBEDDING_PARALLELISM, else the "
-             "kb's embedding.parallelism]."),
+             "a remote endpoint.",
+        show_default="$SMARTRAG_EMBEDDING_PARALLELISM, else the kb's embedding.parallelism"),
     adapt_to_rate_limit: TrueFalse = typer.Option(
         TrueFalse.true, "--adapt-to-rate-limit", case_sensitive=False,
         help="true: wait out the provider's rate limits (429, or 503 while a model starts): "
@@ -399,7 +435,7 @@ def kb_reindex(
     Exit codes as `kb sync`."""
     state = _state(ctx)
     if exit_with_parent:
-        _stop_when_stdin_closes()
+        stop_when_stdin_closes()
     try:
         if not dry_run:
             cost = ("only chunks whose text changed are embedded" if reuse_unchanged else
@@ -427,22 +463,6 @@ def _sync_exit_code(report: SyncReport) -> int:
     if report.counts.skipped or report.counts.failed:
         return 3
     return 0
-
-
-def _stop_when_stdin_closes() -> None:
-    """Interrupt the main thread when stdin reaches end-of-file, so the sync stops
-    between documents, releases its lock and writes its report."""
-    import _thread
-
-    def watch() -> None:
-        try:
-            while sys.stdin.buffer.read(4096):
-                pass
-        except (OSError, ValueError):
-            pass
-        _thread.interrupt_main()
-
-    threading.Thread(target=watch, name="exit-with-parent", daemon=True).start()
 
 
 class SearchModeOption(str, Enum):
@@ -749,6 +769,14 @@ def _render_provider_list(result: ProviderList) -> str:
 def _render_kb_verified(result: KbVerified) -> str:
     return (f"kb {result.kb!r}: {result.provider_id} / {result.model_profile_id} answered "
             f"in {result.took_ms} ms\nspace {result.vector_space}\nurl   {result.url}")
+
+
+def _render_project_list(result: ProjectList) -> str:
+    if not result.projects:
+        where = result.home if result.home_exists else f"{result.home} (does not exist yet)"
+        return f"No projects in {where}."
+    return f"home: {result.home}\n\n" + table(
+        ["PROJECT", "KBS"], [[item.project, item.kbs] for item in result.projects])
 
 
 def _render_kb_list(result: KbList) -> str:

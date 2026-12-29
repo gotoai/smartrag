@@ -126,5 +126,16 @@ def error_detail(raw: str) -> str:
     return raw[:MAX_DETAIL]
 
 
+def error_code(raw: str) -> str | None:
+    """The error's code in OpenAI's shape (`error.code`), if the answer has one."""
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else None
+
+
 WIRES: dict[str, type[OpenAIWire | CohereV2Wire]] = {
     "openai": OpenAIWire, "cohere_v2": CohereV2Wire}

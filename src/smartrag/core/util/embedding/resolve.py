@@ -69,7 +69,8 @@ def resolve(config: EmbeddingConfig) -> EmbeddingSpec:
                           f"{', '.join(providers)}", {"provider_id": config.provider_id})
     where = f"provider {config.provider_id!r}"
     if config.base_url is not None and provider.fixed_url:
-        raise ConfigError(f"{where} has a fixed URL; remove embedding.base_url",
+        raise ConfigError(f"{where} has a fixed URL; remove embedding.base_url, or use "
+                          "provider 'custom' for another endpoint",
                           {"provider_id": config.provider_id})
     if config.batch_size > provider.max_inputs:
         raise ConfigError(f"embedding.batch_size {config.batch_size} is over {where}'s limit "
