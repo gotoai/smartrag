@@ -60,21 +60,35 @@ def test_html_blocks_tables_and_no_spaces_at_inline_tags(tmp_path):
 # --- PDF ---------------------------------------------------------------------------
 
 
-def _pdf(path, pages):
-    """A minimal PDF, one line of Helvetica text per entry in each page's list."""
+def _pdf(path, pages, forms=None):
+    """A minimal PDF, one line of Helvetica text per entry in each page's list. `forms`
+    gives, per page, lines that go below them inside a form the page draws."""
     objects = ["<< /Type /Catalog /Pages 2 0 R >>", ""]
     kids = []
     font = 3 + 2 * len(pages)
+    resources = f"/Font << /F1 {font} 0 R >>"
+    form_objects = []
     for i, lines in enumerate(pages):
         page_obj, content_obj = 3 + 2 * i, 4 + 2 * i
         kids.append(f"{page_obj} 0 R")
         ops = "".join(f"BT /F1 12 Tf 72 {720 - 60 * n} Td ({line}) Tj ET\n"
                       for n, line in enumerate(lines))
+        page_resources = resources
+        if forms and forms[i]:
+            form_ops = "".join(f"BT /F1 12 Tf 72 {720 - 60 * n} Td ({line}) Tj ET\n"
+                               for n, line in enumerate(forms[i], len(lines)))
+            form_objects.append(
+                f"<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+                f"/Resources << {resources} >> /Length {len(form_ops)} >>\n"
+                f"stream\n{form_ops}endstream")
+            page_resources += f" /XObject << /Fm1 {font + len(form_objects)} 0 R >>"
+            ops += "/Fm1 Do\n"
         objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-                       f"/Resources << /Font << /F1 {font} 0 R >> >> /Contents {content_obj} 0 R >>")
+                       f"/Resources << {page_resources} >> /Contents {content_obj} 0 R >>")
         objects.append(f"<< /Length {len(ops)} >>\nstream\n{ops}endstream")
     objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(pages)} >>"
     objects.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    objects.extend(form_objects)
     out = b"%PDF-1.4\n"
     offsets = []
     for n, body in enumerate(objects, 1):
@@ -99,6 +113,20 @@ def test_pdf_pages_and_repeated_headers(tmp_path):
     assert sum(1 for _p, t in texts if t.startswith("- ")) == 1
     assert (3, "Charlie reasoning.") in texts
     assert any("repeated" in w for w in extracted.warnings)
+
+
+def test_pdf_text_inside_a_form_is_read(tmp_path):
+    """Some PDFs hold a page's whole text in a form, which pdfminer reports as a figure."""
+    extracted = extract(_pdf(tmp_path / "form.pdf", [[], []],
+                             forms=[["Alpha opening facts."], ["Bravo arguments."]]))
+    assert [(u.page, u.text) for u in extracted.units] == [
+        (1, "Alpha opening facts."), (2, "Bravo arguments.")]
+
+
+def test_pdf_text_of_a_form_follows_the_text_of_its_page(tmp_path):
+    extracted = extract(_pdf(tmp_path / "mixed.pdf", [["Alpha opening facts."]],
+                             forms=[["Bravo arguments."]]))
+    assert [u.text for u in extracted.units] == ["Alpha opening facts.", "Bravo arguments."]
 
 
 def test_pdf_without_text_has_none(tmp_path):

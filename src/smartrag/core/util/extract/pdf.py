@@ -8,6 +8,10 @@ on most pages of the same PDF — a running header, a page number, a document re
 kept once, where it first appears, and removed elsewhere. This looks only at the one
 document, so it adds no corpus-wide state.
 
+**Text inside a figure is read too.** Some PDFs place a page's text in a form (a reusable
+piece of page content), which pdfminer reports as a figure. Each figure is laid out like a
+page and its boxes follow the page's own, in pdfminer's order.
+
 A PDF with no text layer (a scan) yields no text; the caller records it as skipped. Text
 dominated by `(cid:N)` placeholders means the PDF's fonts carry no character mapping;
 that is reported, since it reads as noise.
@@ -17,7 +21,9 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
 from smartrag.core.util.extract.tabular import ExtractError
 from smartrag.core.util.extract.units import Extracted, Unit, heading_level
@@ -119,10 +125,21 @@ def _deterministic_tie_breaks() -> None:
     _tie_break_patched = True
 
 
+def _text_boxes(container: Iterable[Any]) -> Iterator[Any]:
+    """The text boxes of a page or a figure, with those of the figures inside it."""
+    from pdfminer.layout import LTFigure, LTTextContainer
+
+    for element in container:
+        if isinstance(element, LTTextContainer):
+            yield element
+        elif isinstance(element, LTFigure):
+            yield from _text_boxes(element)
+
+
 def extract_pdf(path: Path) -> Extracted:
     _deterministic_tie_breaks()
     from pdfminer.high_level import extract_pages
-    from pdfminer.layout import LAParams, LTTextContainer
+    from pdfminer.layout import LAParams
     from pdfminer.pdfdocument import PDFEncryptionError, PDFPasswordIncorrect
     from pdfminer.pdfparser import PDFSyntaxError
     from pdfminer.psparser import PSException
@@ -130,13 +147,13 @@ def extract_pdf(path: Path) -> Extracted:
     boxes: list[tuple[int, str]] = []
     pages = 0
     try:
-        for page_no, layout in enumerate(extract_pages(str(path), laparams=LAParams()), 1):
+        laparams = LAParams(all_texts=True)
+        for page_no, layout in enumerate(extract_pages(str(path), laparams=laparams), 1):
             pages = page_no
-            for element in layout:
-                if isinstance(element, LTTextContainer):
-                    text = _join_lines(element.get_text())
-                    if text:
-                        boxes.append((page_no, text))
+            for element in _text_boxes(layout):
+                text = _join_lines(element.get_text())
+                if text:
+                    boxes.append((page_no, text))
     except (PDFPasswordIncorrect, PDFEncryptionError) as exc:
         raise ExtractError(f"{path.name} is encrypted", {"path": str(path)}) from exc
     except (PDFSyntaxError, PSException) as exc:

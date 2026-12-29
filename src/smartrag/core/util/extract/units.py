@@ -21,10 +21,11 @@ from typing import Literal
 from smartrag.core.errors import Unsupported
 from smartrag.core.util.extract.tabular import TABULAR_EXTENSIONS
 
-EXTRACTOR_VERSION = "6"  # 2: PDF lines joined; 3: deterministic PDF reading order;
+EXTRACTOR_VERSION = "7"  # 2: PDF lines joined; 3: deterministic PDF reading order;
 #                          4: more file types, and text files found by their bytes;
 #                          5: Markdown pipe tables read as tables; captions kept with headers;
-#                          6: Markdown headings are its `#` lines only
+#                          6: Markdown headings are its `#` lines only;
+#                          7: PDF text inside figures is read
 
 UnitKind = Literal["heading", "text", "header", "row"]
 
