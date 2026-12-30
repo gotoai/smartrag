@@ -1,6 +1,7 @@
 """What a search is limited to: its filters.
 
-`filter_sql` covers source, file type, path and date. The rest is about attributes
+`filter_sql` covers source, file type, path and date, `named_documents` a document's name.
+The rest is about attributes
 (`smartrag.core.kb.attributes`).
 
 Every attribute key is filterable: the schema's type decides what a filter can say, and a
@@ -11,15 +12,15 @@ attributes have a matching value: no row, no key or `null` never matches.
 
 Matching runs before ranking. The documents a filter leaves are found first, from the
 attribute rows (JSON, read with SQLite's JSON functions) joined to documents by NFC path,
-and the search's WHERE clause then reads their ids, so both the keyword and the vector
-side rank only their chunks.
+and the search's WHERE clause then reads their ids, so only their chunks are ranked.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -101,13 +102,14 @@ class FilterableKey:
         return ["value", "list", "range"] if self.ranges else ["value", "list"]
 
 
-def filterable_keys(store: SqliteIndex) -> dict[str, FilterableKey]:
+def filterable_keys(store: SqliteIndex,
+                    hidden: Collection[str] = ()) -> dict[str, FilterableKey]:
     """Every key a source's attributes have, except `title` and `link`, which are display
-    text."""
+    text, and those `hidden` from the caller."""
     keys: dict[str, FilterableKey] = {}
     for source_id, applied in store.attribute_sets().items():
         for name, spec in (applied.schema.get("properties") or {}).items():
-            if name in ROLES or '"' in name:  # a `"` cannot be quoted in a JSON path
+            if name in ROLES or name in hidden or '"' in name:  # a `"` cannot be quoted in a JSON path
                 continue
             key = keys.get(name)
             if key is None:
@@ -125,7 +127,7 @@ def key_values(store: SqliteIndex, key: FilterableKey) -> list[Scalar] | None:
         return None
     marks = ",".join("?" * len(key.sources))
     rows = store.db.execute(
-        f"SELECT DISTINCT {_value(key)} AS v FROM attribute_rows "
+        f"SELECT DISTINCT {value_sql(key)} AS v FROM attribute_rows "
         f"WHERE source_id IN ({marks}) AND v IS NOT NULL ORDER BY v LIMIT ?",
         (*key.sources, MAX_LISTED_VALUES + 1)).fetchall()
     if len(rows) > MAX_LISTED_VALUES:
@@ -134,9 +136,11 @@ def key_values(store: SqliteIndex, key: FilterableKey) -> list[Scalar] | None:
 
 
 def matching_documents(store: SqliteIndex,
-                       conditions: Mapping[str, AttributeCondition]) -> list[str]:
-    """The ids of the documents every condition matches."""
-    keys = filterable_keys(store)
+                       conditions: Mapping[str, AttributeCondition],
+                       hidden: Collection[str] = ()) -> list[str]:
+    """The ids of the documents every condition matches. A condition on a `hidden` key is
+    refused like one on a key that does not exist."""
+    keys = filterable_keys(store, hidden)
     usable = {name: key for name, key in keys.items() if not key.conflict}
     clauses: list[str] = []
     args: list[object] = []
@@ -165,6 +169,32 @@ def matching_documents(store: SqliteIndex,
     return docs
 
 
+def named_documents(store: SqliteIndex, text: str, *, hide_file_names: bool = False) -> list[str]:
+    """The ids of the documents whose title, as results show it, or file name contains
+    `text`. Width, case and white space make no difference. With `hide_file_names`, a file
+    name counts only where it is what the results show."""
+    wanted = _plain(text)
+    if not wanted:
+        raise InvalidRequest("document is empty: give a part of a file name or title")
+    titles = {(row[0], row[1]): row[2] for row in store.db.execute(
+        "SELECT source_id, path, json_extract(attributes, '$.title') AS title "
+        "FROM attribute_rows WHERE title IS NOT NULL")}
+    found = []
+    for doc_id, source_id, path, name, own_title in store.db.execute(
+            "SELECT doc_id, source_id, path, name, title FROM documents WHERE status = 'ok'"):
+        title = titles.get((source_id, normalize_path(path))) or own_title
+        shown = [title] if title else []
+        if not title or not hide_file_names:
+            shown.append(name)
+        if any(wanted in _plain(str(text)) for text in shown):
+            found.append(doc_id)
+    return found
+
+
+def _plain(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).lower().split())
+
+
 SOURCE_KEY = "source"
 """Partitioning by `source` splits by the documents' source; no attribute has this name
 (it is escaped to `_attr_source`)."""
@@ -188,8 +218,10 @@ class Partitioning:
 
 
 def partitioning(store: SqliteIndex, name: str, docs: list[str],
-                 conditions: Mapping[str, AttributeCondition]) -> Partitioning:
-    """`docs` (the ids the filters leave) split by `name`: an attribute key or `source`."""
+                 conditions: Mapping[str, AttributeCondition],
+                 hidden: Collection[str] = ()) -> Partitioning:
+    """`docs` (the ids the filters leave) split by `name`: an attribute key that is not
+    `hidden`, or `source`."""
     left = set(docs)
     of: dict[str, Any] = {}
     boolean = False
@@ -197,7 +229,7 @@ def partitioning(store: SqliteIndex, name: str, docs: list[str],
         of = {doc_id: source_id for doc_id, source_id in store.db.execute(
             "SELECT doc_id, source_id FROM documents WHERE status = 'ok'") if doc_id in left}
     else:
-        keys = filterable_keys(store)
+        keys = filterable_keys(store, hidden)
         key = keys.get(name)
         if key is None or key.conflict:
             usable = {n: k for n, k in keys.items() if not k.conflict}
@@ -209,7 +241,7 @@ def partitioning(store: SqliteIndex, name: str, docs: list[str],
         boolean = key.type == "boolean"
         for source_id in key.sources:
             values = {row[0]: row[1] for row in store.db.execute(
-                f"SELECT path, {_value(key)} AS v FROM attribute_rows "
+                f"SELECT path, {value_sql(key)} AS v FROM attribute_rows "
                 f"WHERE source_id = ? AND v IS NOT NULL", (source_id,))}
             for doc_id, path in store.db.execute(
                     "SELECT doc_id, path FROM documents WHERE source_id = ? "
@@ -241,14 +273,14 @@ def documents_clause(doc_ids: list[str]) -> tuple[str, list[object]]:
 # --- conditions --------------------------------------------------------------------
 
 
-def _value(key: FilterableKey) -> str:
+def value_sql(key: FilterableKey) -> str:
     """The SQL expression for a row's value of the key."""
     extract = f"json_extract(attributes, '$.\"{key.name.replace(chr(39), chr(39) * 2)}\"')"
     return f"substr({extract}, 1, 10)" if key.format == "date-time" else extract
 
 
 def _clause(key: FilterableKey, condition: AttributeCondition) -> tuple[str, list[object]]:
-    value = _value(key)
+    value = value_sql(key)
     if isinstance(condition, AttributeRange):
         if not key.ranges:
             raise InvalidRequest(f"attribute {key.name!r} is a {_kind(key)}: give a value or "

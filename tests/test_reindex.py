@@ -133,7 +133,7 @@ def _leftovers(home):
 
 
 def test_reindex_embeds_every_chunk_again(home, synced):
-    before = search_kb(home, "legal", "文書 内容", search_mode="keyword", limit=1)
+    before = search_kb(home, "legal", '"文書"', limit=1)
     old_generation = int(_meta(home, "generation"))
     embedder = Embedder()
     report = reindex(home, "legal", embedder=embedder)
@@ -144,7 +144,7 @@ def test_reindex_embeds_every_chunk_again(home, synced):
 
     assert int(_meta(home, "generation")) > old_generation
     with pytest.raises(CursorExpired):
-        search_kb(home, "legal", "文書 内容", search_mode="keyword", limit=1,
+        search_kb(home, "legal", '"文書"', limit=1,
                   cursor=before.next_cursor)
     assert search_kb(home, "legal", "文書", embedder=Embedder()).results
 

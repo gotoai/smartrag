@@ -34,6 +34,7 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import LiteralScalarString
 
 from smartrag.core.errors import ConfigError
+from smartrag.core.kb.attributes import ALWAYS_SHOWN
 from smartrag.core.util.chunking import ChunkConfig
 from smartrag.core.util.embedding.resolve import resolve
 from smartrag.core.util.embedding.settings import EmbeddingConfig
@@ -177,20 +178,33 @@ class RemoteConfig(_Strict):
 
 
 class AgentConfig(_Strict):
-    """What agents see of this kb, beyond what they always see: every document's attributes,
-    including its `link` (`smartrag.core.kb.attributes`)."""
+    """What agents see of this kb."""
 
-    show_paths: bool = True
-    """Give agents each document's full path in citations. Turn off for a kb whose folder
-    names are themselves sensitive."""
+    hidden_attributes: list[str] = Field(default_factory=list)
+    """Attributes agents neither see nor filter on: basic ones (`attributes.BASIC`) and any
+    from a source's attributes folder, by their stored names. All others are shown."""
 
     @model_validator(mode="before")
     @classmethod
-    def _no_attribute_list(cls, data: Any) -> Any:
+    def _former_settings(cls, data: Any) -> Any:
         if isinstance(data, dict) and "attributes" in data:
             raise ValueError("agent.attributes is no longer used: agents see every attribute "
-                             "in a source's attributes folder; remove the line")
+                             "not listed in agent.hidden_attributes; remove the line")
+        if isinstance(data, dict) and "show_paths" in data:
+            raise ValueError("agent.show_paths is no longer used; remove the line, and to hide "
+                             "paths from agents write `hidden_attributes: [file_path]`")
         return data
+
+    @field_validator("hidden_attributes")
+    @classmethod
+    def _can_be_hidden(cls, names: list[str]) -> list[str]:
+        for name in names:
+            if not name.strip():
+                raise ValueError("an attribute name is empty")
+            if name in ALWAYS_SHOWN:
+                raise ValueError(f"{name!r} cannot be hidden: it is not an attribute, or "
+                                 "agents need it to read and cite")
+        return list(dict.fromkeys(names))
 
 
 class KbConfig(_Strict):
@@ -407,9 +421,10 @@ class ConfigDocument:
                                   "file.")
             data["agent"] = CommentedMap(model.agent.model_dump(mode="json"))
             data.yaml_set_comment_before_after_key(
-                "agent", before="What agents see beyond every document's attributes. "
-                                "show_paths: each document's full path in citations; false "
-                                "for a kb whose folder names are sensitive.")
+                "agent", before="hidden_attributes: what agents do not see of each document, "
+                                "e.g. [file_path]: file_path, file_type, indexed_at, link, or "
+                                "any other attribute of the sources. Edit with `smartrag run "
+                                "kb set --hide-attribute|--show-attribute`, or by hand.")
         document = cls(path, data, model)
         document._revalidate()
         return document
@@ -455,6 +470,14 @@ class ConfigDocument:
                                                                    exclude_none=True))
         if chunk is not None:
             self.data["chunk"] = CommentedMap(chunk.model_dump(mode="json"))
+        self._revalidate()
+
+    def set_hidden_attributes(self, names: list[str]) -> None:
+        agent = self.data.get("agent")
+        if not isinstance(agent, CommentedMap):
+            agent = CommentedMap()
+            self.data["agent"] = agent
+        agent["hidden_attributes"] = _block_seq(list(names)) if names else []
         self._revalidate()
 
     def remove_source(self, source_id: str) -> None:

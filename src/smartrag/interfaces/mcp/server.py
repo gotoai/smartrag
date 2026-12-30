@@ -42,6 +42,14 @@ log = logging.getLogger("smartrag.mcp")
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
                             open_world_hint=False)
 
+QUERY = ("Up to 2,000 characters. \"Double quotes\" mark an exact term that every result "
+         "contains; combine such terms with AND, OR and parentheses. Text without quotes is a "
+         "meaning and ranks the results. Examples: \"季語\" finds that term; (\"松尾芭蕉\" OR "
+         "\"与謝蕪村\") AND \"季語\" finds passages with 季語 and one of the others; "
+         "\"正岡子規\" 俳句という呼び名が広まった経緯 finds passages with 正岡子規, those closest to "
+         "the description first; 俳句という呼び名が広まった経緯 finds the passages closest to it. AND "
+         "and OR only combine quoted terms; NOT is not supported.")
+
 KbId = Annotated[str, Field(description="A kb_id from list_kbs.")]
 
 
@@ -66,12 +74,19 @@ def instructions(kbs: list[AgentKb]) -> str:
         "- search returns passages; read widens one when you need more of it.",
         "- Cite what you use as (kb_id, doc_id, title, page).",
         ("- A citation's file_path is the file's full path, and its link the document's "
-         "original web page: give them when the user wants to open or find the document."),
-        ("- When a search result's search_mode is `keyword`, vector search could not be used, "
-         "only keyword search: tell the user."),
-        ("- An empty result means nothing in that knowledge base matched. It is not proof "
-         "that something does not exist, and when search_mode is `keyword`, not even that."),
-        ("- To cover many entities at once (a list of companies, say), search with "
+         "original web page: give them, when present, if the user wants to open or find the "
+         "document."),
+        ("- How you write a search query decides how it searches. \"In double quotes\" is an "
+         "exact term: every result contains it. Text without quotes is a meaning: it ranks "
+         "the results and always finds the nearest passages, even when nothing fits, so read "
+         "them before you rely on them. Quote names, numbers, codes and set "
+         "phrases; describe a topic without quotes; or do both in one query."),
+        ("- Quoted terms combine with AND, OR and parentheses: (\"A\" OR \"B\") AND \"C\". All of "
+         "them must stand in one passage, usually a few paragraphs. When such a search finds "
+         "nothing, no passage has them together: search for the terms one by one, or with "
+         "OR and other wordings, before you say that something is not there."),
+        "- When a search result has a notice, tell the user.",
+        ("- To cover many entities at once (a list of authors, say), search with "
          "partition_by set to the attribute that names them and their values in the "
          "attributes filter: "
          "each entity's best passages come back, pages of up to 100, ranked by one score. "
@@ -107,12 +122,15 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
 
     def search(
         kb_id: KbId,
-        query: Annotated[str, Field(description="Natural language, up to 2,000 characters. "
-                                                "A part in double quotes is an exact phrase.")],
+        query: Annotated[str, Field(description=QUERY)],
         k: Annotated[int, Field(description="Results per page: 1-50, or 1-100 for compact "
                                             "results.")] = 10,
         cursor: Annotated[str | None, Field(
             description="next_cursor from the previous page of the same search.")] = None,
+        document: Annotated[str | None, Field(
+            description="Only documents whose file name or title contains this text, e.g. "
+                        "俳句.pdf or 松尾芭蕉: to search or open a document you know. "
+                        "Matched 0 means that there is none.")] = None,
         source: Annotated[list[str] | None, Field(
             description="Only these sources (values from describe_sources).")] = None,
         file_type: Annotated[list[str] | None, Field(
@@ -128,7 +146,7 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
                         "filters of describe_sources.")] = None,
         partition_by: Annotated[str | None, Field(
             description="Split the documents by this attribute (or `source`) and return each "
-                        "value's best passages, e.g. edinet_code for one company at a time: "
+                        "value's best passages, e.g. author for one author at a time: "
                         "the way to cover many entities at once. Hits stay ordered by one "
                         "relevance score across all partitions.")] = None,
         top: Annotated[int, Field(description="With partition_by: passages per partition, "
@@ -141,7 +159,8 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
         return _result(lambda: service.search(
             kb_id, query, k=k, cursor=cursor, source=source or (), file_type=file_type or (),
             modified_after=modified_after, modified_before=modified_before,
-            attributes=attributes, partition_by=partition_by, top=top, compact=compact),
+            attributes=attributes, document=document, partition_by=partition_by, top=top,
+            compact=compact),
             kb_id)
 
     def read(
@@ -161,17 +180,21 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
                                 "holds. Choose one by its description.")
     server.add_tool(describe_sources, title="Describe a knowledge base", annotations=READ_ONLY,
                     description="Describe one knowledge base: its sources, file types, date "
-                                "range and last sync, what its document attributes mean, and "
-                                "the filter values search accepts.")
+                                "range and last sync, files that cannot be searched, what its "
+                                "document attributes mean, and the filter values search "
+                                "accepts.")
     server.add_tool(search, title="Search a knowledge base", annotations=READ_ONLY,
                     description="Search one knowledge base for evidence: ranked passages with "
                                 "snippets and citations, never an answer. partition_by gives "
-                                "each entity's (e.g. each company's) best passages. If "
-                                "search_mode is `keyword`, say the search was keyword-only. "
-                                "read widens a passage; next_cursor gives more results.")
+                                "each value's (e.g. each author's) best passages. "
+                                "matched counts the passages and documents that meet your "
+                                "quoted terms and filters. The best 3 passages of each "
+                                "document come first, the others after them. read widens a passage; next_cursor gives more results.")
     server.add_tool(read, title="Read a passage", annotations=READ_ONLY,
                     description="Read a passage from a search result, widened as far as you "
-                                "need. Long reads come in pages: pass next_cursor to continue.")
+                                "need. The citation gives the pages of the text returned; "
+                                "asked_for, those of the passage you named. Long reads come "
+                                "in parts: pass next_cursor to continue.")
     return server
 
 

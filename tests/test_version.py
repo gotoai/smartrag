@@ -71,19 +71,19 @@ def test_an_index_records_the_version_that_built_it(agent_home):
 def test_a_patch_release_uses_the_index_and_keeps_its_version(agent_home, version):
     stamp(agent_home, version)
     assert sync_kb(agent_home, "legal", embedder=CharEmbedder()).counts.unchanged == 3
-    assert search_kb(agent_home, "legal", "相続", search_mode="keyword").results
+    assert search_kb(agent_home, "legal", '"相続"').results
     assert held(agent_home) == version
 
 
 @pytest.mark.parametrize("version", OTHERS)
 def test_another_version_is_refused_until_reindexed(agent_home, version):
-    hit = search_kb(agent_home, "legal", "相続", search_mode="keyword").results[0]
+    hit = search_kb(agent_home, "legal", '"相続"').results[0]
     stamp(agent_home, version)
     before = index_of(agent_home).read_bytes()
     embedder = CharEmbedder()
     for use in (lambda: sync_kb(agent_home, "legal", embedder=embedder),
                 lambda: sync_kb(agent_home, "legal", dry_run=True),
-                lambda: search_kb(agent_home, "legal", "相続", search_mode="keyword"),
+                lambda: search_kb(agent_home, "legal", '"相続"'),
                 lambda: read_chunk(agent_home, "legal", hit.chunk_id),
                 lambda: describe_kb(agent_home, "legal")):
         with pytest.raises(VersionMismatch, match="reindex --kb legal") as refused:
@@ -100,7 +100,7 @@ def test_another_version_is_refused_until_reindexed(agent_home, version):
     report = reindex(agent_home, "legal", embedder=embedder)
     assert report.error is None and report.chunks_embedded == report.chunks_written > 0
     assert held(agent_home) == __version__
-    assert search_kb(agent_home, "legal", "相続", search_mode="keyword").results
+    assert search_kb(agent_home, "legal", '"相続"').results
 
 
 def test_agents_do_not_see_a_kb_of_another_version(agent_home):

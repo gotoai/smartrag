@@ -172,14 +172,14 @@ def test_an_edited_document_is_embedded_again_in_full(home, docs):
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
     with open(docs / "規程.txt", "a", encoding="utf-8") as handle:
-        handle.write("\n第4章 手当\n\n" + "通勤手当を支給する。" * 20 + "\n")
+        handle.write("\n第4章 手当\n\n" + "通勤手当を支給する。" * 200 + "\n")
     embedder = FakeEmbedder()
     report = sync_kb(home, "legal", embedder=embedder)
     assert report.counts.updated == 1 and report.counts.unchanged == 2
     chunks = _rows(home, "chunk_count", "name = '規程.txt'")[0][0]
     assert chunks > 1 and report.chunks_written == report.chunks_embedded == chunks
     assert report.chunks_reused == 0 and sum(embedder.calls) == chunks
-    assert search_kb(home, "legal", "通勤手当", search_mode="keyword").results
+    assert search_kb(home, "legal", '"通勤手当"').results
 
 
 def test_a_file_that_failed_is_not_tried_again_until_it_changes(home, docs, reads, monkeypatch):
@@ -284,7 +284,7 @@ def test_a_file_with_only_headings_is_found(home, docs):
     add_source(home, "legal", "docs", str(docs))
     assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.added == 3
     for query in ("parking", "visitors"):
-        hits = search_kb(home, "legal", query, search_mode="keyword", include=["text"]).results
+        hits = search_kb(home, "legal", f'"{query}"', include=["text"]).results
         assert [hit.text for hit in hits] == ["Parking permits\nVisitors"]
 
 
@@ -343,7 +343,7 @@ def test_a_one_file_source(home, docs):
     store = _store(home)
     assert store.source_state("one").root_kind == "file"
     store.close()
-    hit = search_kb(home, "legal", "holidays", search_mode="keyword").results[0]
+    hit = search_kb(home, "legal", '"holidays"').results[0]
     assert hit.citation.file_path == str(docs / "notes.md")
     assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.unchanged == 1
 
@@ -353,7 +353,7 @@ def test_a_citation_gives_the_full_path_built_from_the_source(home, docs):
     (docs / "sub" / "memo.md").write_text("# Memo\n\n出張の精算について。\n", encoding="utf-8")
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
-    hit = search_kb(home, "legal", "出張", search_mode="keyword").results[0]
+    hit = search_kb(home, "legal", '"出張"').results[0]
     assert hit.citation.path == "sub/memo.md"
     assert hit.citation.file_path == str(docs / "sub" / "memo.md")
 
@@ -522,13 +522,13 @@ def test_identical_files_share_their_text_and_each_is_embedded(home, tmp_path):
 
 
 def test_keyword_search_over_the_index(home, docs):
-    from smartrag.core.util.indexdb import fts_query
+    from smartrag.core.util.indexdb import fts_phrase
 
     add_source(home, "legal", "docs", str(docs))
     sync_kb(home, "legal", embedder=FakeEmbedder())
     db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     hits = db.execute("SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ?",
-                      (fts_query("年休"),)).fetchall()
+                      (fts_phrase("年休"),)).fetchall()
     assert hits
 
 
@@ -558,7 +558,7 @@ def test_an_index_of_another_pipeline_version_hash_is_not_added_to(home, docs, m
     with pytest.raises(ConfigError, match="pipeline version hash"):
         sync_kb(home, "legal", embedder=FakeEmbedder())
     assert len(_rows(home)) == 3
-    assert search_kb(home, "legal", "holidays", search_mode="keyword").results
+    assert search_kb(home, "legal", '"holidays"').results
     monkeypatch.undo()
     assert sync_kb(home, "legal", embedder=FakeEmbedder()).counts.added == 1
 
@@ -677,7 +677,7 @@ def test_the_same_bytes_under_another_extension_have_their_own_text(home, tmp_pa
     sync_kb(home, "legal", embedder=FakeEmbedder())
     (root / "a.txt").rename(root / "a.html")
     sync_kb(home, "legal", embedder=FakeEmbedder())
-    hits = search_kb(home, "legal", "holiday", search_mode="keyword", include=["text"]).results
+    hits = search_kb(home, "legal", '"holiday"', include=["text"]).results
     assert [hit.text.splitlines()[-1] for hit in hits] == ["Holiday rules apply to all staff."]
     db = sqlite3.connect(home.project_dir / "legal" / "index.db")
     assert db.execute("SELECT file_type FROM contents").fetchall() == [("html",)]

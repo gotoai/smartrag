@@ -9,12 +9,19 @@ import unicodedata
 import pytest
 from typer.testing import CliRunner
 
-from smartrag.core.errors import ConfigError
+from smartrag.core.errors import ConfigError, InvalidRequest
 from smartrag.core.indexing.reindex import reindex
 from smartrag.core.indexing.sync import sync_kb
 from smartrag.core.kb.attributes import MAX_DESCRIPTION, MAX_VALUE_CHARS
 from smartrag.core.kb.sources import builtin_excluded
-from smartrag.core.operations import SearchFilter, add_source, read_chunk, remove_source, search_kb
+from smartrag.core.operations import (
+    SearchFilter,
+    add_source,
+    agent_attributes,
+    read_chunk,
+    remove_source,
+    search_kb,
+)
 from smartrag.core.util.indexdb import SqliteIndex
 from smartrag.interfaces.agent import AgentService, QueryEmbedders
 from tests.test_search_read import CharEmbedder
@@ -62,7 +69,7 @@ def _applied(report, source="docs"):
 
 
 def _hit(home, query, path):
-    r = search_kb(home, "legal", query, search_mode="keyword")
+    r = search_kb(home, "legal", f'"{query}"')
     return next(h for h in r.results if h.citation.path == path)
 
 
@@ -336,10 +343,57 @@ def test_reindex_applies_the_folder_and_source_remove_deletes(agent_home, docs):
 def test_a_config_with_the_old_allow_list_is_refused_clearly(agent_home):
     config = agent_home.kb_dir("legal") / "config.yaml"
     text = config.read_text(encoding="utf-8")
-    config.write_text(text.replace("show_paths: true", "show_paths: true\n  attributes: []"),
-                      encoding="utf-8")
+    config.write_text(text.replace("hidden_attributes: []", "attributes: []"), encoding="utf-8")
     with pytest.raises(ConfigError, match="agent.attributes is no longer used"):
         agent_home.load("legal")
+    config.write_text(text.replace("hidden_attributes: []", "show_paths: true"),
+                      encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"remove the line, and .* `hidden_attributes: \[file"):
+        agent_home.load("legal")
+
+
+# --- hidden attributes: the setting ------------------------------------------------
+
+
+def test_hiding_and_showing_edits_the_config_in_place(agent_home):
+    config = agent_home.kb_dir("legal") / "config.yaml"
+    before = config.read_text(encoding="utf-8")
+    done = agent_home.set("legal", hide=["file_path", "court", "file_path"])
+    assert done.changed == ["hidden_attributes"]
+    assert done.hidden_attributes == ["file_path", "court"]
+    assert "court" in done.notes[0] and "file_path" not in done.notes[0]
+    assert "hidden_attributes:\n    - file_path\n    - court" in config.read_text("utf-8")
+    assert agent_home.set("legal", hide=["court"]).changed == []
+    assert agent_home.set("legal", show=["file_path", "never"]).hidden_attributes == ["court"]
+    agent_home.set("legal", show=["court"])
+    assert config.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("name", ["title", "path", "doc_id", "page", "heading_path",
+                                  "location", " "])
+def test_what_agents_cite_with_cannot_be_hidden(agent_home, name):
+    with pytest.raises(InvalidRequest):
+        agent_home.set("legal", hide=[name])
+    assert agent_home.load("legal").agent.hidden_attributes == []
+
+
+def test_hide_and_show_together_and_remote_kbs_are_refused(agent_home):
+    with pytest.raises(InvalidRequest, match="both hidden and shown: court"):
+        agent_home.set("legal", hide=["court"], show=["court"])
+    with pytest.raises(InvalidRequest, match="is remote"):
+        agent_home.set("factory", hide=["file_path"])
+
+
+def test_an_attribute_a_later_sync_adds_is_reported_and_dated(agent_home, docs):
+    publish(docs, ROWS, SCHEMA)
+    assert _applied(_sync(agent_home)).added == []  # the first ones are not news
+    publish(docs, [{**ROWS[0], "judge": "山田"}, *ROWS[1:]], SCHEMA)
+    assert _applied(_sync(agent_home)).added == ["judge"]
+    added = {a.name: a.added_at for a in agent_attributes(agent_home, "legal").attributes}
+    assert added["judge"] and added["court"] is None
+    publish(docs, [{**ROWS[0], "judge": "佐藤"}, *ROWS[1:]], SCHEMA)
+    assert _applied(_sync(agent_home)).added == []
+    assert {a.name: a.added_at for a in agent_attributes(agent_home, "legal").attributes} == added
 
 
 # --- what agents see ---------------------------------------------------------------
@@ -367,12 +421,45 @@ def test_agents_see_every_attribute(agent_home, docs):
     assert described[3].format == "date"
 
 
+def test_a_hidden_attribute_is_hidden_everywhere(agent_home, docs):
+    publish(docs, ROWS, SCHEMA)
+    _sync(agent_home)
+    service = _service(agent_home)
+    unknown = _refusal(service, "nothing")
+    agent_home.set("legal", hide=["court", "link"])
+    for compact in (False, True):
+        r = service.search("legal", "相続税の評価", compact=compact)
+        assert LINK not in r.model_dump_json() and "東京地方裁判所" not in r.model_dump_json()
+    top = next(h for h in service.search("legal", "相続税の評価").results
+               if h.title == "相続税評価事件")
+    assert top.attributes == {"judge_date": "2024-03-01", "kind": "全文"}
+    read = service.read("legal", top.chunk_id)
+    assert read.attributes == top.attributes and read.citation.link is None
+    described = service.describe_sources("legal")
+    assert "court" not in described.model_dump_json()
+    assert [a.name for a in described.sources[0].attributes] == ["title", "judge_date", "kind"]
+    # Refused like an attribute that does not exist, without naming it as usable.
+    assert "court" in unknown[0] and "court" in unknown[1]
+    for message in _refusal(service, "nothing"):
+        assert "court" not in message
+    for message in _refusal(service, "court"):
+        assert "no source has this attribute" in message and message.count("court") == 1
+    assert agent_home.load("legal").agent.hidden_attributes == ["court", "link"]
+
+
+def _refusal(service, name):
+    messages = []
+    for arguments in ({"attributes": {name: "x"}}, {"partition_by": name}):
+        with pytest.raises(InvalidRequest) as caught:
+            service.search("legal", "相続税", **arguments)
+        messages.append(caught.value.message)
+    return messages
+
+
 def test_hidden_paths_hide_file_paths_but_not_links(agent_home, docs):
     publish(docs, ROWS)
     _sync(agent_home)
-    config = agent_home.kb_dir("legal") / "config.yaml"
-    config.write_text(config.read_text(encoding="utf-8").replace(
-        "show_paths: true", "show_paths: false"), encoding="utf-8")
+    agent_home.set("legal", hide=["file_path"])
     r = _service(agent_home).search("legal", "相続税の評価")
     top = next(h for h in r.results if h.title == "相続税評価事件")
     assert top.citation.file_path is None and top.citation.link == LINK
@@ -380,6 +467,27 @@ def test_hidden_paths_hide_file_paths_but_not_links(agent_home, docs):
 
 
 # --- CLI ---------------------------------------------------------------------------
+
+
+def test_cli_hides_and_shows_attributes(agent_home, docs):
+    from smartrag.interfaces.cli.main import app
+
+    publish(docs, ROWS, SCHEMA)
+    _sync(agent_home)
+    runner = CliRunner()
+    base = ["run", "--home", str(agent_home.root), "kb"]
+    hide = runner.invoke(app, [*base, "set", "--kb", "legal", "--hide-attribute", "file_path",
+                               "--hide-attribute", "court"])
+    assert hide.exit_code == 0, hide.output
+    assert "hidden from agents\n  file_path, court" in hide.stdout
+    described = runner.invoke(app, [*base, "describe", "--kb", "legal"])
+    assert "hidden from agents\n  file_path, court" in described.stdout
+    assert "裁判所名" in described.stdout  # the owner still sees everything
+    show = runner.invoke(app, [*base, "set", "--kb", "legal", "--show-attribute", "file_path"])
+    assert "hidden from agents\n  court" in show.stdout
+    publish(docs, [{**ROWS[0], "judge": "山田"}, *ROWS[1:]], SCHEMA)
+    synced = runner.invoke(app, [*base, "sync", "--kb", "legal", "--dry-run"])
+    assert "new: judge (agents see new attributes" in synced.stdout, synced.output
 
 
 def test_cli_sync_reports_the_attributes(agent_home, docs):

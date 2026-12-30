@@ -34,7 +34,7 @@ async def test_read_only_tools(agent_home):
             assert kb_id["type"] == "string" and "enum" not in kb_id  # kbs come and go
     search = tools["search"].input_schema["properties"]
     assert set(search) == {"kb_id", "query", "k", "cursor", "source", "file_type",
-                           "modified_after", "modified_before", "attributes", "partition_by",
+                           "modified_after", "modified_before", "attributes", "document", "partition_by",
                            "top", "compact"}
     assert set(tools["read"].input_schema["properties"]) == {"kb_id", "chunk_id", "scope",
                                                               "cursor"}
@@ -46,7 +46,7 @@ async def test_instructions_list_only_usable_kbs(agent_home):
     assert "- legal: 税務と人事の資料: 相続税、電子申告、休暇と賃金の規程。" in text
     for hidden in ("nodesc", "empty", "later", "factory"):
         assert f"- {hidden}:" not in text
-    assert "search_mode is `keyword`" in text and "never writes the answer" in text
+    assert "exact term" in text and "AND, OR and parentheses" in text and "never writes the answer" in text
 
 
 async def test_search_then_read(agent_home):
@@ -124,7 +124,7 @@ async def test_calls_run_side_by_side(agent_home):
         assert not (await client.call_tool("list_kbs", {})).is_error
         await anyio.to_thread.run_sync(together.wait)
     assert len(found) == 4
-    assert all(r.structured_content["search_mode"] == "hybrid" for r in found)
+    assert all(r.structured_content["ranked_by"] == "meaning" for r in found)
 
 
 async def test_stdio_carries_only_the_protocol(agent_home):
@@ -139,5 +139,5 @@ async def test_stdio_carries_only_the_protocol(agent_home):
         assert {t.name for t in (await client.list_tools()).tools} == TOOLS
         result = await client.call_tool("search", {"kb_id": "legal", "query": '"賃金"'})
     assert not result.is_error
-    assert result.structured_content["search_mode"] == "keyword"
+    assert result.structured_content["ranked_by"] == "keyword"
     assert result.structured_content["results"][0]["file_type"] == "txt"

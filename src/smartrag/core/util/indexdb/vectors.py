@@ -82,24 +82,16 @@ class VectorCache:
     def rows(self) -> int:
         return sum(int(p.rowids.size) for p in self.partitions)
 
-    def top(self, query: np.ndarray, pool: int, allowed: np.ndarray | None = None) -> list[int]:
-        """The `pool` chunk ids most similar to a unit `query`, best first, ties by id.
-        `allowed` (sorted chunk ids) limits the candidates: partitions without any are not
-        read, and in one where few match, only those rows are scored."""
-        found_ids: list[np.ndarray] = []
-        found_scores: list[np.ndarray] = []
-        for part in self.partitions:
-            ids, scores = _score(part, query, allowed)
-            if ids.size > pool:
-                keep = np.argpartition(-scores, pool - 1)[:pool]
-                ids, scores = ids[keep], scores[keep]
-            found_ids.append(ids)
-            found_scores.append(scores)
-        if not found_ids:
-            return []
-        ids, scores = np.concatenate(found_ids), np.concatenate(found_scores)
-        order = np.lexsort((ids, -scores))[:pool]
-        return [int(i) for i in ids[order]]
+    def scores(self, query: np.ndarray,
+               allowed: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Every chunk's id and its cosine similarity to a unit `query`. `allowed` (sorted
+        chunk ids) limits the chunks: partitions without any are not read, and in one where
+        few match, only those rows are scored."""
+        found = [_score(part, query, allowed) for part in self.partitions]
+        if not found:
+            return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.float32)
+        return (np.concatenate([ids for ids, _scores in found]),
+                np.concatenate([scores for _ids, scores in found]))
 
 
 def _score(part: _Loaded, query: np.ndarray,
@@ -284,7 +276,8 @@ def _refresh(store: SqliteIndex, cache_dir: Path, space: str, prune: bool) -> Ve
     ids, mix = _signatures(store)
     parts = _partitions(ids, mix, _layout(ids, starts), store.meta("index_id") or "")
     try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cache_dir.mkdir(mode=0o700, exist_ok=True)  # never the kb's directory: it may be removed
+        folder.mkdir(mode=0o700, exist_ok=True)
         writable = True
     except OSError:
         writable = False

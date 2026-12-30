@@ -66,32 +66,52 @@ def _titles(response):
 # --- search ------------------------------------------------------------------------
 
 
-def test_hybrid_search_ranks_and_cites(home):
+def test_a_meaning_ranks_and_cites(home):
     embedder = CharEmbedder()
     r = search_kb(home, "legal", "相続税の評価", embedder=embedder)
-    assert r.search_mode == "hybrid" and r.fallback_reason is None and embedder.calls == ["query"]
+    assert r.ranked_by == "meaning" and r.fallback_reason is None and embedder.calls == ["query"]
+    assert r.condition is None and r.matched is None
     top = r.results[0]
     assert top.citation.path == "tax/相続.md" and top.rank == 1
-    assert top.ranks.keyword is not None and top.ranks.vector is not None
+    assert [h.score for h in r.results] == sorted((h.score for h in r.results), reverse=True)
     assert top.citation.heading_path == ["相続税"]
     assert top.indexed_at and top.metadata == {"file_type": "md"}
     assert "answer" not in r.model_dump()
 
 
-def test_keyword_mode_makes_no_embedding_call(home):
+def test_a_quoted_term_makes_no_embedding_call(home):
     embedder = CharEmbedder()
-    r = search_kb(home, "legal", '"更正処分"', search_mode="keyword", embedder=embedder)
-    assert embedder.calls == [] and r.search_mode == "keyword"
-    assert r.results and all(h.ranks.vector is None for h in r.results)
+    r = search_kb(home, "legal", '"更正処分"', embedder=embedder)
+    assert embedder.calls == [] and r.ranked_by == "keyword" and r.condition == '"更正処分"'
+    assert (r.matched.chunks, r.matched.documents) == (1, 1)
     assert "更正処分" in r.results[0].snippet
 
 
-def test_endpoint_down_degrades_hybrid_and_fails_vector(home):
-    r = search_kb(home, "legal", "賃金", embedder=CharEmbedder(fail=True))
-    assert r.search_mode == "keyword" and "endpoint down" in (r.fallback_reason or "")
+def test_a_term_the_kb_does_not_have_finds_nothing(home):
+    r = search_kb(home, "legal", '"学習済みモデル"', embedder=CharEmbedder())
+    assert r.results == [] and r.next_cursor is None and r.matched.chunks == 0
+    r = search_kb(home, "legal", '"学習済みモデル" 相続税の評価', embedder=CharEmbedder())
+    assert r.results == [] and r.ranked_by == "meaning"
+
+
+def test_a_condition_with_a_meaning(home):
+    embedder = CharEmbedder()
+    r = search_kb(home, "legal", '"申告" 消費税', include=["text"], embedder=embedder)
+    assert r.ranked_by == "meaning" and embedder.calls == ["query"]
+    assert r.results and all("申告" in h.text for h in r.results)
+    either = search_kb(home, "legal", '("路線価" OR "年休") AND "10日"', include=["text"])
+    assert ["10日" in h.text for h in either.results] == [True]
+    assert either.condition == '("路線価" OR "年休") AND "10日"'
+
+
+def test_the_endpoint_is_down(home):
+    down = CharEmbedder(fail=True)
+    r = search_kb(home, "legal", '"賃金" 支払いの期限', embedder=down)
+    assert r.ranked_by == "keyword" and "endpoint down" in (r.fallback_reason or "")
     assert r.results[0].citation.path == "hr/規程.txt"
+    assert search_kb(home, "legal", '"賃金"', embedder=down).fallback_reason is None
     with pytest.raises(EmbedderUnavailable):
-        search_kb(home, "legal", "賃金", search_mode="vector", embedder=CharEmbedder(fail=True))
+        search_kb(home, "legal", "賃金", embedder=down)
 
 
 def test_query_vectors_are_cached(home):
@@ -106,8 +126,7 @@ def test_filters(home):
     by_type = search_kb(home, "legal", "申告", filters=SearchFilter(file_type=["txt"]),
                         embedder=CharEmbedder())
     assert set(_titles(by_type)) <= {"hr/規程.txt"}
-    by_path = search_kb(home, "legal", "相続税", filters=SearchFilter(path_prefix="hr/"),
-                        search_mode="keyword")
+    by_path = search_kb(home, "legal", '"相続税"', filters=SearchFilter(path_prefix="hr/"))
     assert by_path.results == []
     by_source = search_kb(home, "legal", "相続税", filters=SearchFilter(source=["other"]),
                           embedder=CharEmbedder())
@@ -161,8 +180,8 @@ def _delete_everything(home):
 def test_a_search_sees_one_state_of_the_index(home, monkeypatch):
     select = query_module._select
 
-    def then_a_commit(*args):
-        kept = select(*args)
+    def then_a_commit(*args, **options):
+        kept = select(*args, **options)
         _delete_everything(home)
         return kept
 
@@ -182,10 +201,9 @@ def test_the_index_is_not_held_while_the_query_is_embedded(home):
 
 
 def test_highlights_and_text(home):
-    r = search_kb(home, "legal", "更正処分", include=["highlights", "text"], search_mode="keyword")
+    r = search_kb(home, "legal", '"更正処分"', include=["highlights", "text"])
     hit = r.results[0]
-    assert hit.highlights and all(hit.snippet[a:b] in ("更正処分", "更正", "正処", "処分")
-                                  for a, b in hit.highlights)
+    assert [hit.snippet[a:b] for a, b in hit.highlights] == ["更正処分"]
     assert hit.text and "更正処分" in hit.text
 
 
@@ -262,14 +280,16 @@ def test_cli_search_and_read(home):
     runner = CliRunner()
     base = ["run", "--home", str(home.root)]
     keyword = runner.invoke(app, [*base, "--format", "json", "kb", "search", "--kb", "legal",
-                                  "賃金", "--search-mode", "keyword", "--type", "txt"])
+                                  '"賃金"', "--type", "txt"])
     assert keyword.exit_code == 0, keyword.output
     data = json.loads(keyword.stdout)
-    assert data["search_mode"] == "keyword" and "fallback_reason" in data
+    assert data["ranked_by"] == "keyword" and data["matched"]["documents"] == 1
     assert data["results"][0]["citation"]["path"] == "hr/規程.txt"
-    text = runner.invoke(app, [*base, "kb", "search", "--kb", "legal", "賃金",
-                               "--search-mode", "keyword"])
-    assert "1. " in text.stdout and "keyword" in text.stdout
+    text = runner.invoke(app, [*base, "kb", "search", "--kb", "legal", '"賃金"'])
+    assert '"賃金": 1 chunks in 1 documents' in text.stdout
+    assert "1. " in text.stdout and "by keyword" in text.stdout
+    refused = runner.invoke(app, [*base, "kb", "search", "--kb", "legal", '"賃金" OR 年休'])
+    assert refused.exit_code == 1 and "OR combines terms in double quotes" in refused.output
     read = runner.invoke(app, [*base, "kb", "read", "--kb", "legal", "--chunk",
                                data["results"][0]["chunk_id"], "--scope", "document"])
     assert read.exit_code == 0 and "規程.txt" in read.stdout
@@ -286,7 +306,7 @@ def test_search_after_the_wal_files_are_gone(home):
     kb_dir = home.project_dir / "legal"
     for name in ("index.db-wal", "index.db-shm"):
         (kb_dir / name).unlink(missing_ok=True)
-    result = search_kb(home, "legal", "賃金", search_mode="keyword")
+    result = search_kb(home, "legal", '"賃金"')
     assert result.results
     assert read_chunk(home, "legal", result.results[0].chunk_id).chunks
     assert home.status("legal").index.documents == 3

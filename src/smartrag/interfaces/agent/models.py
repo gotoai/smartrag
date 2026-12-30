@@ -4,10 +4,9 @@ These are projections of the library's models, not new contracts: the same searc
 read, with everything an agent does not need, or must not see, left out. A citation
 names the source, the title and the place in the document, and gives the document's full
 path (`file_path`) and its `link` from the document's attributes, so the user can open or
-find it. A kb whose folder names are themselves sensitive sets `agent.show_paths: false`,
-and then `file_path` is not given; `link`, like every attribute, is the publisher's to
-disclose. The path relative to the source is never given, since `file_path` contains it,
-and error messages never carry paths.
+find it. What the kb lists in `agent.hidden_attributes` is left out: `file_path`,
+`file_type`, `indexed_at`, `link` or any other attribute. The path relative to the source is
+never given, since `file_path` contains it, and error messages never carry paths.
 """
 
 from __future__ import annotations
@@ -17,10 +16,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from smartrag.core.operations import SideRanks
+from smartrag.core.operations import Matched, Place
 
 ReadScope = Literal["chunk", "neighbors", "section", "document"]
-AgentSearchMode = Literal["hybrid", "keyword"]
 
 
 class AgentKb(BaseModel):
@@ -46,9 +44,15 @@ class AttributeInfo(BaseModel):
 class SourceSummary(BaseModel):
     source_id: str
     documents: int
-    file_types: dict[str, int] = Field(description="Documents per file type.")
+    file_types: dict[str, int] = Field(
+        default_factory=dict, description="Documents per file type. Empty when this knowledge "
+                                          "base hides file types.")
     modified_from: str | None = Field(default=None, description="Oldest file date, YYYY-MM-DD.")
     modified_to: str | None = Field(default=None, description="Newest file date, YYYY-MM-DD.")
+    not_searchable: dict[str, int] = Field(
+        default_factory=dict, description="Files of this source that no search finds, counted "
+                                          "by why. Say so when an answer depends on having "
+                                          "seen everything.")
     attributes: list[AttributeInfo] = Field(
         default_factory=list, description="Document attributes search and read results carry "
                                           "for this source, and what they mean.")
@@ -67,6 +71,12 @@ class FilterInfo(BaseModel):
                                   "range ({\"from\", \"to\"}, both ends included).")
     description: str | None = Field(default=None, description="What the attribute means, "
                                                                "from the documents' publisher.")
+    first: str | int | float | bool | None = Field(
+        default=None, description="For a number or date attribute: the smallest value.")
+    last: str | int | float | bool | None = Field(default=None, description="The largest value.")
+    documents_without: int | None = Field(
+        default=None, description="For an attribute: documents that have no value for it. A "
+                                  "filter on it leaves them out, whatever they say.")
 
 
 class KbDescription(BaseModel):
@@ -82,7 +92,7 @@ class AgentCitation(BaseModel):
     source_id: str
     file_path: str | None = Field(
         default=None, description="The file's full path, for the user to open or find it. "
-                                  "Not given when this knowledge base hides paths.")
+                                  "Not given when this knowledge base hides it.")
     page: int | None = None
     page_end: int | None = None
     location: str | None = Field(default=None,
@@ -102,11 +112,12 @@ class AgentHit(BaseModel):
     title: str
     snippet: str
     citation: AgentCitation
-    indexed_at: str = Field(description="When the document was last synced.")
-    file_type: str
+    indexed_at: str | None = Field(default=None, description="When the document was last "
+                                                             "synced. Not always given.")
+    file_type: str | None = None
     attributes: dict[str, Attribute] = Field(
         default_factory=dict, description="Facts about the document from its publisher, e.g. "
-                                          "a court or a date; describe_sources says what each "
+                                          "an author or a date; describe_sources says what each "
                                           "means.")
 
 
@@ -119,9 +130,6 @@ class AgentCompactHit(BaseModel):
                                  description="The hit's value of partition_by, when given.")
     score: float = Field(description="Relevance over the whole search: higher is better, "
                                      "comparable across partitions.")
-    ranks: SideRanks = Field(description="The passage's rank on the keyword and the vector "
-                                         "side; no keyword rank: the query's words did not "
-                                         "match there.")
     chunk_id: str = Field(description="Pass to `read` to widen this passage.")
     doc_id: str
     title: str
@@ -150,9 +158,20 @@ class AgentSearchResponse(BaseModel):
     kb_id: str
     query_id: str
     query: str
-    search_mode: AgentSearchMode = Field(
-        description="`hybrid`: keyword and vector search. `keyword`: vector search could not "
-                    "be used (the embedding service was unavailable), keyword search only.")
+    condition: str | None = Field(
+        default=None, description="The quoted terms every result contains, as they were read. "
+                                  "Null: the query had none, so the results are the nearest "
+                                  "passages, however far they are.")
+    matched: Matched | None = Field(
+        default=None, description="How many passages (chunks), in how many documents, meet the "
+                                  "condition and the filters; next_cursor pages through "
+                                  "them, up to 200. Null without either.")
+    ranked_by: Literal["keyword", "meaning"] = Field(
+        description="`meaning`: closeness to the unquoted text. `keyword`: how much the quoted "
+                    "terms stand out in the passage.")
+    notice: str | None = Field(
+        default=None, description="Something went differently from what the query asks: tell "
+                                  "the user.")
     partitions: AgentPartitions | None = None
     results: list[AgentHit] | list[AgentCompactHit]
     next_cursor: str | None = None
@@ -175,13 +194,19 @@ class AgentReadResponse(BaseModel):
     doc_id: str
     scope: ReadScope
     title: str
-    citation: AgentCitation
+    citation: AgentCitation = Field(description="Of the text returned here (`chunks`), from "
+                                                "its first page to its last. To cite one "
+                                                "passage, use that chunk's own pages.")
+    asked_for: Place = Field(description="Where the passage you asked for (`chunk_id`) stands "
+                                         "in the document. It may be in another part.")
     attributes: dict[str, Attribute] = Field(default_factory=dict)
-    indexed_at: str
+    indexed_at: str | None = None
     chunks: list[AgentReadChunk]
-    total_chunks: int = Field(description="Chunks in the whole scope, across all pages.")
+    total_chunks: int = Field(description="Chunks in the whole scope, across all parts.")
     truncated: bool = False
-    page: int
+    part: int = Field(description="Which part of a long reading this is, from 1: not a page of "
+                                  "the document.")
+    parts: int
     next_cursor: str | None = None
 
 

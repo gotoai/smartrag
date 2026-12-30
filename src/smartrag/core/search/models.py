@@ -1,8 +1,8 @@
 """What `kb search` and `kb read` return.
 
 These follow the Web API's search contract (`smartrag.engine.models`) and add what a kb-aware
-search needs: the kb, the search mode that actually ran, why it fell back if it did, each
-result's per-side ranks and freshness, and page ranges and cell locations in citations.
+search needs: the kb, the condition as it was read and how much meets it, what the results
+are ranked by, each result's freshness, and page ranges and cell locations in citations.
 When `serve` is rebuilt for kbs, it returns these same models.
 """
 
@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-SearchMode = Literal["hybrid", "keyword", "vector"]
+RankedBy = Literal["keyword", "meaning"]
 Attribute = str | int | float | bool | None
 GroupBy = Literal["chunk", "document"]
 ReadScope = Literal["chunk", "neighbors", "section", "document"]
@@ -44,12 +44,14 @@ class SearchFilter(BaseModel):
     source: list[str] = Field(default_factory=list)
     file_type: list[str] = Field(default_factory=list)
     path_prefix: str | None = None
+    document: str | None = Field(default=None, description="Text the document's file name or "
+                                 "title contains.")
     modified_after: datetime | None = None
     modified_before: datetime | None = None
     attributes: dict[str, AttributeCondition] = Field(default_factory=dict)
 
     def is_empty(self) -> bool:
-        return not (self.source or self.file_type or self.path_prefix
+        return not (self.source or self.file_type or self.path_prefix or self.document
                     or self.modified_after or self.modified_before or self.attributes)
 
 
@@ -71,19 +73,13 @@ class KbCitation(BaseModel):
                                                      "source's attributes.")
 
 
-class SideRanks(BaseModel):
-    keyword: int | None = None
-    vector: int | None = None
-
-
 class SearchHit(BaseModel):
     rank: int
     chunk_id: str
     doc_id: str
     partition: Attribute = Field(default=None,
                                  description="The hit's value of `partition_by`, when set.")
-    score: float = Field(description="Fused rank score; orders this list only.")
-    ranks: SideRanks
+    score: float = Field(description="By what `ranked_by` says; higher is better.")
     title: str
     snippet: str
     highlights: list[tuple[int, int]] | None = None
@@ -104,8 +100,7 @@ class CompactHit(BaseModel):
     rank: int
     partition: Attribute = Field(default=None,
                                  description="The hit's value of `partition_by`, when set.")
-    score: float = Field(description="Fused rank score; orders this list only.")
-    ranks: SideRanks
+    score: float = Field(description="By what `ranked_by` says; higher is better.")
     chunk_id: str
     doc_id: str
     title: str
@@ -131,6 +126,13 @@ class Partitions(BaseModel):
                     "filters has.")
 
 
+class Matched(BaseModel):
+    """What the condition and the filters leave."""
+
+    chunks: int
+    documents: int
+
+
 class IndexDescription(BaseModel):
     embedding_model: str | None = None
     languages: list[str] = Field(default_factory=list)
@@ -140,10 +142,18 @@ class KbSearchResponse(BaseModel):
     kb: str
     query_id: str
     query: str
-    search_mode: SearchMode = Field(
-        description="What actually ran: `keyword` when a hybrid search fell back.")
+    condition: str | None = Field(
+        default=None, description="The quoted terms every result meets, as they were read; "
+                                  "null for a query without any.")
+    matched: Matched | None = Field(
+        default=None, description="How much meets the condition and the filters; null without "
+                                  "either.")
+    ranked_by: RankedBy = Field(
+        description="`keyword`: BM25 over the quoted terms. `meaning`: cosine similarity to "
+                    "the unquoted text. Scores of the two cannot be compared.")
     fallback_reason: str | None = Field(
-        default=None, description="Why a hybrid search fell back to keyword; only then set.")
+        default=None, description="Why the unquoted text was not used and the results are "
+                                  "ranked by keyword instead; only then set.")
     group_by: GroupBy
     partitions: Partitions | None = None
     compact: bool = False
@@ -165,20 +175,34 @@ class ReadChunk(BaseModel):
     location: str | None = None
 
 
+class Place(BaseModel):
+    """Where a passage stands in its document."""
+
+    page: int | None = None
+    page_end: int | None = None
+    location: str | None = None
+    heading_path: list[str] = Field(default_factory=list)
+
+
 class KbReadResponse(BaseModel):
-    """The anchor chunk widened to `scope`, cut into pages at chunk boundaries."""
+    """The chunk asked for (`chunk_id`) widened to `scope`, cut into parts (`page` of
+    `pages`) at chunk boundaries."""
 
     kb: str
     chunk_id: str
     doc_id: str
     scope: ReadScope
     title: str
-    citation: KbCitation
+    citation: KbCitation = Field(description="Of `chunks`: from the first one's page to the "
+                                             "last one's, and what heading they share.")
+    asked_for: Place = Field(description="Where the chunk `chunk_id` stands. It may be on "
+                                         "another part of this reading.")
     attributes: dict[str, Attribute] = Field(default_factory=dict)
     indexed_at: str
     chunks: list[ReadChunk]
-    total_chunks: int = Field(description="Chunks in the whole scope, across all pages.")
+    total_chunks: int = Field(description="Chunks in the whole scope, across all parts.")
     truncated: bool = Field(default=False,
                             description="A single chunk was longer than max_chars and was cut.")
-    page: int
+    page: int = Field(description="The part of this reading, from 1; not a page of the document.")
+    pages: int = Field(description="How many parts the reading has.")
     next_cursor: str | None = None

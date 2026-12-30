@@ -3,7 +3,7 @@
 An agent sees only usable kbs: local, indexed with at least one document, in the
 vector space its config's model gives, and described. Managing kbs is not the agent's
 job, so an unfinished or broken kb is simply absent. A kb being synced is still usable;
-so is one whose embedding endpoint is down (search falls back to keywords).
+so is one whose embedding endpoint is down (quoted terms can still be searched).
 
 They are looked up in the home at every call, never remembered: a kb created, described or
 first indexed while the server runs is there from then on, and one that stops qualifying is
@@ -19,6 +19,7 @@ from smartrag.core.errors import NotFound
 from smartrag.core.kb.config import MAX_DESCRIPTION
 from smartrag.core.kb.home import INDEX_FILE
 from smartrag.core.operations import Home
+from smartrag.core.search.coverage import key_coverage, not_searchable
 from smartrag.core.search.filters import filterable_keys, key_values
 from smartrag.core.util.embedding.resolve import resolve
 from smartrag.core.util.indexdb import SqliteIndex
@@ -56,6 +57,7 @@ class AgentCatalog:
         if not (self.home.kb_dir(kb_id) / INDEX_FILE).is_file():
             return KbDescription(kb_id=kb_id, description=kb.description, documents=0,
                                  sources=[], filters=[])
+        hidden = self.home.load(kb_id).agent.hidden_attributes
         store = SqliteIndex.open(self.home.kb_dir(kb_id) / INDEX_FILE, readonly=True)
         try:
             store.pin()
@@ -66,7 +68,8 @@ class AgentCatalog:
             as_of = store.meta("last_sync_at") or store.db.execute(
                 "SELECT MAX(indexed_at) FROM documents").fetchone()[0]
             applied = store.attribute_sets()
-            attribute_filters = _attribute_filters(store)
+            left_out = not_searchable(store)
+            attribute_filters = _attribute_filters(store, hidden, sum(r["n"] for r in rows))
         finally:
             store.close()
         sources: dict[str, SourceSummary] = {}
@@ -78,17 +81,27 @@ class AgentCatalog:
             first, last = _day(row["first"]), _day(row["last"])
             summary.modified_from = min(filter(None, (summary.modified_from, first)), default=None)
             summary.modified_to = max(filter(None, (summary.modified_to, last)), default=None)
+        for source_id, counts in left_out.items():
+            sources.setdefault(source_id, SourceSummary(
+                source_id=source_id, documents=0)).not_searchable = counts
         for source_id, summary in sources.items():
             attributes = applied.get(source_id)
             if attributes is not None:
-                summary.attributes = _attribute_info(attributes.keys, attributes.schema)
+                summary.attributes = _attribute_info(
+                    [key for key in attributes.keys if key not in hidden], attributes.schema)
         types = sorted({t for s in sources.values() for t in s.file_types})
+        by_type = [FilterInfo(name="file_type", values=types)]
+        if "file_type" in hidden:
+            by_type = []
+            for summary in sources.values():
+                summary.file_types = {}
         dates = "YYYY-MM-DD, or an ISO datetime"
         return KbDescription(
             kb_id=kb_id, description=kb.description, as_of=as_of,
             documents=sum(s.documents for s in sources.values()), sources=list(sources.values()),
             filters=[FilterInfo(name="source", values=list(sources)),
-                     FilterInfo(name="file_type", values=types),
+                     FilterInfo(name="document"),
+                     *by_type,
                      FilterInfo(name="modified_after", format=dates),
                      FilterInfo(name="modified_before", format=dates), *attribute_filters])
 
@@ -127,12 +140,17 @@ def _attribute_info(keys: list[str], schema: dict[str, Any]) -> list[AttributeIn
             for key in ordered]
 
 
-def _attribute_filters(store: SqliteIndex) -> list[FilterInfo]:
-    """The attributes search can filter on, with their values when there are few."""
-    keys = filterable_keys(store)
+def _attribute_filters(store: SqliteIndex, hidden: list[str],
+                       documents: int) -> list[FilterInfo]:
+    """The attributes search can filter on, with their values when there are few, their range,
+    and how many of the kb's `documents` have none."""
+    keys = filterable_keys(store, hidden)
+    coverage = key_coverage(store, keys.values())
     return [FilterInfo(name=f"attributes.{name}", type=key.type, format=key.format,
                        shapes=key.shapes, description=key.description,
-                       values=key_values(store, key))
+                       values=key_values(store, key), first=coverage[name].first,
+                       last=coverage[name].last,
+                       documents_without=documents - coverage[name].documents)
             for name, key in sorted(keys.items()) if not key.conflict]
 
 

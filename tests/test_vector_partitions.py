@@ -64,6 +64,11 @@ def _hash(text):
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
+def _top(vectors, query, n, allowed=None):
+    ids, scores = vectors.scores(query, allowed)
+    return ids[np.lexsort((ids, -scores))][:n].tolist()
+
+
 def _brute(store, query, pool, allowed=None):
     rows = store.db.execute("SELECT id, embedding FROM chunks ORDER BY id").fetchall()
     ids = np.array([r[0] for r in rows])
@@ -104,10 +109,10 @@ def test_partitioned_results_equal_one_matrix(small, store, tmp_path, monkeypatc
     assert len(cache.partitions) == 4 and cache.rows == 15
     query = _rng.standard_normal(DIM).astype(np.float32)
     query /= np.linalg.norm(query)
-    assert cache.top(query, 6) == _brute(store, query, 6)
+    assert _top(cache, query, 6) == _brute(store, query, 6)
     allowed = np.array([2, 3, 9, 14], dtype=np.int64)
-    assert cache.top(query, 3, allowed) == _brute(store, query, 3, allowed)
-    assert cache.top(query, 3, np.array([], dtype=np.int64)) == []
+    assert _top(cache, query, 3, allowed) == _brute(store, query, 3, allowed)
+    assert _top(cache, query, 3, np.array([], dtype=np.int64)) == []
 
 
 def test_a_partition_without_matches_is_not_read(small, store, tmp_path):
@@ -117,7 +122,7 @@ def test_a_partition_without_matches_is_not_read(small, store, tmp_path):
     first = cache.partitions[0]
     first.matrix = None  # reading it would fail
     query = np.ones(DIM, dtype=np.float32) / np.sqrt(DIM)
-    assert set(cache.top(query, 10, np.array([9, 10], dtype=np.int64))) == {9, 10}
+    assert set(_top(cache, query, 10, np.array([9, 10], dtype=np.int64))) == {9, 10}
 
 
 # --- what is rebuilt ---------------------------------------------------------------
@@ -154,7 +159,7 @@ def test_a_reused_id_with_new_text_is_caught(small, store, tmp_path, monkeypatch
     assert built == [5]
     vector = np.frombuffer(store.db.execute("SELECT embedding FROM chunks WHERE id = ?",
                                             (ids[1],)).fetchone()[0], dtype=np.float32)
-    assert cache.top(vector / np.linalg.norm(vector), 1) == [ids[1]]
+    assert _top(cache, vector / np.linalg.norm(vector), 1) == [ids[1]]
 
 
 def test_partitions_under_half_full_are_merged(small, store, tmp_path):
@@ -219,7 +224,7 @@ def test_threads_that_need_a_partition_build_it_once(store, tmp_path, monkeypatc
         own = SqliteIndex.open(tmp_path / "index.db", readonly=True)
         try:
             together.wait(timeout=20)
-            return load_vectors(own, tmp_path / "cache", SPACE).top(_unit(), 5)
+            return _top(load_vectors(own, tmp_path / "cache", SPACE), _unit(), 5)
         finally:
             own.close()
 
@@ -235,7 +240,7 @@ def test_a_file_removed_by_a_writer_meanwhile_is_built_again(store, tmp_path, mo
     for path in (tmp_path / "cache" / "vectors").glob("part-*[0-9a-f].npy"):
         path.unlink()
     built = _builds(monkeypatch)
-    assert load_vectors(store, tmp_path / "cache", SPACE).top(_unit(), 3) == \
+    assert _top(load_vectors(store, tmp_path / "cache", SPACE), _unit(), 3) == \
         _brute(store, _unit(), 3)
     assert built == [0]
 

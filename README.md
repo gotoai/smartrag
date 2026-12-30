@@ -6,8 +6,8 @@ citations); the agent, or a person at the search box, writes the answer.
 Status: **pre-alpha** (0.1.x). Working today:
 
 - **Knowledge bases (kbs)** over local folders and files, managed with
-  `smartrag run kb|source`. `kb sync` builds an SQLite index: keyword search (BM25 over
-  character bigrams) and vectors from a catalog of embedding providers. It reads PDF,
+  `smartrag run kb|source`. `kb sync` builds an SQLite index: exact-term search (BM25)
+  and vectors from a catalog of embedding providers. It reads PDF,
   Office, HTML, Markdown and other markup, RTF, e-mail, JSON/YAML/XML, CSV/TSV/Excel and any
   other text file.
 - **Search and reading** with `kb search` and `kb read`, and for agents with `smartrag mcp`.
@@ -145,7 +145,7 @@ kb. `kb list` and `kb status` show the mismatch.
 | [`project list`](#project-list) | List the projects of the home |
 | [`kb list`](#kb-list) | List the kbs of one project |
 | [`kb new`](#kb-new) | Create a kb |
-| [`kb set`](#kb-set) | Change a kb's title or description, or its provider and model before the first sync |
+| [`kb set`](#kb-set) | Change a kb's title, description or hidden attributes, or its provider and model before the first sync |
 | [`kb verify`](#kb-verify) | Test the kb's embedding provider with one request |
 | [`kb status`](#kb-status) | Show a kb's settings, index and warnings |
 | [`kb describe`](#kb-describe) | Show what a kb holds: its sources, documents and attributes |
@@ -244,6 +244,7 @@ smartrag run kb new --kb hq-legal --remote https://rag.example.com --token-env H
 
 ```
 smartrag run kb set --kb ID [--title TEXT] [--description TEXT]
+                    [--hide-attribute NAME ...] [--show-attribute NAME ...]
                     [--provider PROVIDER_ID] [--model MODEL_PROFILE_ID]
                     [--base-url URL] [--api-key-env VAR] [--dimensions N] [--max-input-tokens N]
                     [--embedding-dialect DIALECT]
@@ -255,6 +256,8 @@ Changes `config.yaml`, keeping the file's comments and formatting. Give at least
 - `--title`: the display name; not empty. Spaces and line breaks collapse to single spaces.
 - `--description`: at most 300 characters; `--description ""` empties it, which hides the kb
   from agents.
+- `--hide-attribute`, `--show-attribute`: which [attributes agents see](#hidden-attributes);
+  repeatable.
 - `--provider`, `--model`, the endpoint options and the chunk sizes (as for `kb new`): only
   until the kb's first sync, since an index holds the vectors of one model, cut by one set
   of sizes. A provider or model left out
@@ -264,6 +267,7 @@ Changes `config.yaml`, keeping the file's comments and formatting. Give at least
 
 ```sh
 smartrag run kb set --kb legal --description "契約書と社内規程。判例は含まない。"
+smartrag run kb set --kb legal --hide-attribute file_path --hide-attribute attribution
 smartrag run kb set --kb legal --provider voyage_ai --model voyage-4-lite
 ```
 
@@ -313,16 +317,19 @@ each source its
 location, its documents by file type and file date, and the [attributes](#attributes) the
 last sync applied: the folder they came from, the number of rows, and each attribute with
 its type or format and its meaning from `schema.json`. A string or boolean attribute with
-at most 10 distinct values has them listed; `--format json` lists up to 50. Makes no
-network calls.
+at most 10 distinct values has them listed; `--format json` lists up to 50. A number or date
+attribute has its range, and an attribute that some documents lack says how many: a filter on
+it leaves those out. Files that no search finds are counted by why. Makes no network calls.
 
 ```
 source data
   location    /data/EDINET_DATA/rag/data (local_folder)
   documents   36,063: md 36,017, pdf 46; modified 2022-10-13 to 2026-11-18
+  not found   12 no text in it, such as a scanned PDF
   attributes  36,063 rows from /data/EDINET_DATA/rag/data/.attributes, applied 2026-11-24T07:27:56+00:00
     sec_code         string     4-character 証券コード, e.g. 9064 or 627A
     fiscal_year_end  date       Last day of the fiscal year
+                                2022-03-31 to 2026-09-30; 46 documents without it
     doc_type         string     有価証券報告書 | 半期報告書 | 四半期報告書
                                 values: 半期報告書, 四半期報告書, 有価証券報告書
 ```
@@ -340,6 +347,9 @@ smartrag run kb remove --kb ID [--yes]
 
 Deletes the folder `<home>/<project>/ID/`: its config and its index. The files of its sources are
 never touched. Asks first; `--yes` skips the question.
+
+A kb is either deleted or left as it was. While a sync or a reindex runs on it, or on Windows while a
+search has its files open, the command fails with `kb_locked`.
 
 ```sh
 smartrag run kb remove --kb old-test --yes
@@ -475,8 +485,8 @@ smartrag run kb reindex --kb legal --reuse-unchanged=true --yes
 
 ```
 smartrag run kb search --kb ID QUERY [-k|--limit N] [--page N | --cursor TOKEN]
-                       [--search-mode hybrid|keyword|vector] [--group-by chunk|document]
-                       [--max-per-doc N] [--source SID]… [--type EXT]… [--path PREFIX]
+                       [--group-by chunk|document] [--max-per-doc N] [--source SID]…
+                       [--type EXT]… [--path PREFIX] [--document TEXT]
                        [--modified-after DATE] [--modified-before DATE] [--attr FILTER]…
                        [--include highlights|text]… [--snippet-chars N]
                        [--partition-by KEY [--top T]] [--compact=true|false]
@@ -487,16 +497,16 @@ answer.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `QUERY` | required | Natural language. A part in double quotes must appear as an exact phrase on the keyword side; quote the whole query for the shell: `'"年次有給休暇" 繰り越し'` |
+| `QUERY` | required | Exact terms in double quotes, a meaning without quotes, or both: see [Query language](#query-language). Put the whole query in single quotes for the shell: `'"年次有給休暇" 繰り越しの手続き'` |
 | `-k`, `--limit N` | `10` | Results per page, 1–50; 1–100 for compact results |
 | `--page N` | `1` | Page number. Use either `--page` or `--cursor`, not both. Pages reach the best 200 results, or 10,000 with `--partition-by` |
 | `--cursor TOKEN` | – | The `next_cursor` of a previous `--format json` result: the next page of exactly that search. For programs |
-| `--search-mode` | `hybrid` | `hybrid`: keyword and vector results merged; `keyword`: words only; `vector`: meaning only |
 | `--group-by` | `chunk` | `chunk`: passages; `document`: one result per document |
-| `--max-per-doc N` | `3` | At most N passages from one document (1–50) |
+| `--max-per-doc N` | `3` | The best N passages (1–50) of each document come first, so that one long document cannot fill the page; the others follow after those of all documents |
 | `--source SID…` | all | Only these sources. Repeat for several: any of them |
 | `--type EXT…` | all | Only these file types, by extension without the dot: `pdf`, `md`, `docx`. Repeat for several: any of them |
 | `--path PREFIX` | – | Only files whose path inside their source's folder starts with `PREFIX`; end it with `/` to mean a folder. The text output prints `SID/PATH`: give only the `PATH` part. For `kitei/人事/就業規則.pdf`, that is `--path 人事/` |
+| `--document TEXT` | – | Only documents whose file name or title contains `TEXT`. Width, case and spaces make no difference: `--document 就業規則.pdf` |
 | `--modified-after DATE` | – | Files last modified at or after `DATE` (local time): `2026-04-01`, `2026-04-01T09:00:00` or `"2026-04-01 09:00:00"` |
 | `--modified-before DATE` | – | Files last modified before `DATE` (not including it) |
 | `--attr FILTER…` | – | Attributes, see below |
@@ -520,6 +530,32 @@ attribute can be used; one the source's `schema.json` does not declare is a stri
 
 Different keys combine with AND. A range cannot be combined with other values of the same key.
 
+##### Query language
+
+| Query | Finds |
+|---|---|
+| `"年次有給休暇"` | Passages that contain 年次有給休暇 |
+| `"休暇" AND "賃金"`, or `"休暇" "賃金"` | Passages that contain both |
+| `"休暇" OR "休業"` | Passages that contain either |
+| `("休暇" OR "休業") AND "賃金"` | Passages that contain 賃金 and one of the others |
+| `休んだ日の給料はどうなるか` | The passages closest in meaning |
+| `"休業" 休んだ日の給料はどうなるか` | Passages that contain 休業, those closest in meaning first |
+
+- **Quoted terms are a condition.** Every result contains them, and a term the kb does not
+  have finds nothing. A condition is met within one passage (chunk), not across a document.
+- **Unquoted text is a meaning.** It only ranks, so it always finds the nearest passages,
+  even when none of them fits.
+- **`AND`, `OR` and parentheses** combine quoted terms only, in capitals. `AND` and `OR`
+  together need parentheses. There is no `NOT`. A query that breaks these rules is refused
+  with what to write instead.
+- **What a term matches:** the passage's text, its table header and its headings; not the
+  file name, the title or the attributes (use `--document`, `--path` and `--attr`). Full and half width,
+  upper and lower case, and line breaks inside a Japanese word make no difference. Latin
+  words and numbers match whole: `"AI"` does not find `maintain`, nor `"29条"` 129条.
+- **Score:** with a meaning, the cosine similarity to it; with quoted terms alone, BM25 over
+  the terms. The output says which (`by meaning`, `by keyword`). The two are never mixed and
+  cannot be compared.
+
 ##### Partitioned search
 
 A search ranks everything the filters leave and returns the best passages overall, so a
@@ -538,15 +574,17 @@ documents by a key and lets each value contribute its best `--top` passages: wit
   gives each company's two best documents.
 - Results are compact unless `--compact=false`.
 
-Both sides rank every passage the filters leave rather than a pool of the best, so a
-partitioned search over a large kb takes longer than an ordinary one.
+A partitioned search ranks every passage the filters leave, so over a large kb it takes longer
+than an ordinary one.
 
 Text output, per result: its rank, its partition value in brackets when partitioned,
-title, page or sheet location and outline path (OPath), and which side found it
-(`keyword 1 · vector 3` are its ranks there); the snippet; the source and file path and
+title, page or sheet location, outline path (OPath) and score; the snippet; the source and file path and
 the `chunk` id (for `kb read`); the link and attributes, if any. A compact result has its
-page and last heading, the snippet, and the `chunk` id with the link. When the embedding
-endpoint cannot be reached, a `note:` line says that the results are keyword-only.
+page and last heading, the snippet, and the `chunk` id with the link. With quoted terms or
+filters, the first line says how many passages and documents meet them. The snippet is the part
+of the passage that shows the most of the query, a quoted term first. When the embedding
+endpoint cannot be reached, a query with quoted terms is ranked by them alone and a `note:`
+line says so; a query without any fails.
 
 ```sh
 smartrag run kb search --kb legal "有給休暇の繰り越し"
@@ -573,7 +611,10 @@ Reads a search result with its context.
 | `--scope` | `chunk` | `chunk`: the chunk alone; `neighbors`: with `--window` chunks on each side; `section`: the chunks around it under the same headings (a document without headings: the whole document); `document`: the whole document |
 | `--window N` | `1` | For `--scope neighbors`: chunks on each side, 0–20 |
 | `--max-chars N` | `4000` | Characters per page, 200–100,000. Pages break between chunks; a single longer chunk is cut, and the output says so |
-| `--page N` / `--cursor TOKEN` | page 1 | As for `kb search` |
+| `--page N` / `--cursor TOKEN` | page 1 | As for `kb search`. These are parts of the reading, not pages of the document |
+
+The citation gives the document's pages from the first chunk returned to the last; `asked_for`
+(in JSON) gives those of the chunk asked for, which may stand in another part.
 
 ```sh
 smartrag run kb read --kb edinet --chunk d_ae50b334255c36406537:7a7b5aa3299b3646 --scope section
@@ -820,8 +861,8 @@ out anything agents should not see.
 - **Nothing is re-extracted or re-embedded** when only attributes change, so that sync takes
   seconds.
 
-The sync summary has one `attributes` line per source, followed by what was renamed and
-skipped:
+The sync summary has one `attributes` line per source, followed by what was renamed, skipped
+or newly added:
 
 ```
 attributes data: 36,060 rows applied
@@ -829,11 +870,37 @@ attributes data: 36,060 rows applied
            3 lines skipped: not valid JSON (812, 9051, 20113)
 ```
 
+### Hidden attributes
+
+A document has **basic attributes**, which Smart RAG knows by itself (`file_path`, `file_type`,
+`indexed_at`), and **extended attributes**, those from the source's attributes folder. Agents
+see all of them except the ones the kb hides:
+
+```yaml
+agent:
+  hidden_attributes: [file_path, attribution]
+```
+
+- Set them in the web console (属性, on the kb's page), with
+  [`kb set`](#kb-set) `--hide-attribute NAME` and `--show-attribute NAME`, or by hand. The
+  next agent call follows the change; nothing is re-indexed.
+- Agents get a hidden attribute nowhere: not in `search`, `read` or `describe_sources`, and
+  they cannot filter or partition by it.
+- An attribute that a sync adds is visible until you hide it. The sync summary names it.
+- You can hide an attribute before the first sync. The console also lists those that only the
+  source's folder has yet, marked 未同期 (not synced).
+- `title`, the ids and a passage's position (`page`, `heading_path`, `location`) cannot be
+  hidden: agents need them to read on and to cite.
+- It is not access control: the CLI and the web console show every attribute, and a document's
+  text may hold the same facts.
+
 ## Extraction
 
 Every file becomes text before it is cut into chunks. The [supported file types](#notes) have
 extractors of their own, which keep headings, pages and tables; any other text file is read as
-it is. Every heading can be searched, also one with no text under it; a file without any text, such as
+it is. A heading is one that the file itself marks: a Markdown `#` line, HTML `h1`–`h6`, a Word
+heading style, a slide title. Plain text and PDFs have none, so their passages have no
+`heading_path`, and a line such as `第3章 休暇` is ordinary text. Every heading can be searched, also one with no text under it; a file without any text, such as
 a scanned PDF or slides that hold only pictures, is skipped. Tables go through one
 converter, which can be tried on its own:
 
@@ -885,8 +952,8 @@ embedding:
   a backoff doubling from 2 s to 60 s, for up to 10 minutes per request); a request still
   refused after a minute is split in halves, and later ones stay that small; fewer requests
   are kept in flight. The progress line shows each wait, the report counts them. Search does
-  not wait them out: after two more tries (one in the MCP server) it falls back to keyword
-  results, and a `vector` search fails. A 429 that means the account has no credit left
+  not wait them out: after two more tries (one in the MCP server) it goes on without the
+  query's meaning, or fails if the query has no quoted terms. A 429 that means the account has no credit left
   (`insufficient_quota`) is not waited out: the run stops at once.
 - `custom` also states `model_canonical_name`, `dimensions`, `max_input_tokens` and how it
   marks queries: `dialect: openai_plain` (default), `openai_input_type`, or `openai_prefix`
@@ -962,7 +1029,8 @@ are in Japanese. So far:
   Each source's row offers 対応ファイル種類を編集 and リストから削除, and shows how many
   documents it has in the index, if any. New file types reach the index with the next sync;
   a removed source's documents leave it at once, after a confirmation. データ属性を確認 shows the
-  source's attributes and what its `schema.json` says about them.
+  source's attributes and what its `schema.json` says about them. 属性 chooses
+  [which attributes agents see](#hidden-attributes).
   インデックス builds and updates the index as `kb sync` and `kb reindex` do, in
   the background, with a progress bar updated every 10 seconds, 一時停止 and 再開, 中止, and the history of
   every run from `history.db` (times in JST), 25, 50 or 100 rows a page. スケジュール is still to come.
@@ -1015,14 +1083,22 @@ smartrag mcp [--env FILE] [--home DIR] [--project N]     # MCP over stdio; spawn
   during a sync, which they see as far as it has committed. Each call sees one state of the
   index throughout. A passage that a sync replaced is refused as `chunk_superseded`, and a
   cursor from before the sync as `cursor_expired`: search again.
-- **Citations carry the document's full path** (`file_path`), unless the kb's config sets
-  `agent.show_paths: false`, and its `link`; error messages never carry paths. Titles are
-  cut to file names. Compact results carry neither attributes nor `file_path`; `read`
+- **Citations carry the document's full path** (`file_path`) and its `link`; error messages
+  never carry paths. Titles are cut to file names. Compact results carry neither attributes nor `file_path`; `read`
   gives both.
-- **Agents see every attribute** of a document, as the publisher wrote it (see
-  [Attributes](#attributes)).
-- **Embedding endpoint down:** keyword results, with `search_mode` `keyword`. A query waits
-  at most 10 s with one retry; after a failure the vector side is skipped for 60 s.
+- **Agents see every attribute** of a document, its path and link included, except those the
+  kb hides (see [Hidden attributes](#hidden-attributes)).
+- **Agents choose exact or meaning search** by how they write the query (see
+  [Query language](#query-language)). Each result list says how it was ranked, and how many
+  passages and documents meet the quoted terms and filters. `document` limits a search to
+  documents by file name or title.
+- **`describe_sources` says what is missing:** files that no search finds, and for each
+  attribute its range and how many documents have no value.
+- **`read` cites the pages of the text it returns;** `asked_for` gives those of the passage
+  asked for. A long reading comes in parts (`part` of `parts`).
+- **Embedding endpoint down:** quoted terms still work, and a `notice` says that unquoted text
+  was not used; a query without quoted terms is an error that says to use them. A query waits
+  at most 10 s with one retry; after a failure the endpoint is not asked again for 60 s.
 - Serves the kbs of one project (`--project N`, default 0).
 - Always starts, even with no home or no usable kb. stdout carries only the protocol; logs
   go to stderr at warning level, without query text.
@@ -1044,7 +1120,7 @@ src/smartrag/
     kb/              knowledge bases: home, config.yaml schema, lock, sources, attributes,
                      run history; uses util/ only
     indexing/        sync and reindex; uses kb/ and util/
-    search/          kb search (hybrid, RRF, paging), kb read and kb describe; uses kb/ and
+    search/          kb search (query language, scores, paging), kb read and kb describe; uses kb/ and
                      util/
     util/            what the core is built from; each part has one job and knows no kbs
       storage/       where sources live: the dialect interface, the local folder dialect,

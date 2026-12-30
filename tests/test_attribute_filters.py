@@ -86,10 +86,10 @@ def test_filters_narrow_before_ranking_on_both_sides(home):
     r = search_kb(home, "legal", "相続税の評価", embedder=CharEmbedder(),
                   filters=SearchFilter(attributes={"sec_code": "7267"}))
     assert r.results and {h.citation.path for h in r.results} == {"hr/規程.txt"}
-    for mode in ("keyword", "vector"):
-        r = search_kb(home, "legal", "賃金", search_mode=mode, embedder=CharEmbedder(),
+    for query in ('"申告"', "賃金"):
+        r = search_kb(home, "legal", query, embedder=CharEmbedder(),
                       filters=SearchFilter(attributes={"industry": "陸運業"}))
-        assert {h.citation.path for h in r.results} <= {"tax/電子.md"}
+        assert {h.citation.path for h in r.results} == {"tax/電子.md"}
 
 
 def test_attributes_combine_with_the_other_filters(home):
@@ -214,7 +214,7 @@ def test_cli_attr_options(home):
 
     runner = CliRunner()
     base = ["run", "--home", str(home.root), "--format", "json", "kb", "search", "--kb",
-            "legal", "相続税 電子申告 賃金", "--search-mode", "keyword"]
+            "legal", '"相続税" OR "電子申告" OR "賃金"']
 
     def paths(*options):
         result = runner.invoke(app, [*base, *options])

@@ -5,6 +5,9 @@ paragraph (a PDF text box, a DOCX paragraph, a slide's text frame), a table's he
 row, or one table row in TSV. The chunker packs units into chunks; the document's
 canonical text is the units joined by newlines.
 
+A heading is one the file itself marks: Markdown `#`, an HTML `h1`, a Word style, a slide's
+title. A line's wording never makes it one, so plain text and PDFs have none.
+
 `extract(path)` dispatches on the file's extension, and reads a file whose extension names
 no extractor as plain text when its bytes are text. `EXTRACTOR_VERSION` goes into the
 pipeline version hash, which an index is built with: bump it whenever an extractor's
@@ -13,7 +16,6 @@ output changes.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -21,11 +23,12 @@ from typing import Literal
 from smartrag.core.errors import Unsupported
 from smartrag.core.util.extract.tabular import TABULAR_EXTENSIONS
 
-EXTRACTOR_VERSION = "7"  # 2: PDF lines joined; 3: deterministic PDF reading order;
+EXTRACTOR_VERSION = "8"  # 2: PDF lines joined; 3: deterministic PDF reading order;
 #                          4: more file types, and text files found by their bytes;
 #                          5: Markdown pipe tables read as tables; captions kept with headers;
 #                          6: Markdown headings are its `#` lines only;
-#                          7: PDF text inside figures is read
+#                          7: PDF text inside figures is read;
+#                          8: a line is never a heading because of its wording
 
 UnitKind = Literal["heading", "text", "header", "row"]
 
@@ -59,32 +62,6 @@ class Extracted:
     def has_text(self) -> bool:
         """Whether the file holds any text; headings alone are enough."""
         return any(u.text.strip() and not u.generated for u in self.units)
-
-
-# --- headings in plain text and PDFs -----------------------------------------------
-
-_NUM = r"[0-9０-９一二三四五六七八九十百千]+"
-_HEADING_PATTERNS: list[tuple[re.Pattern[str], int]] = [
-    (re.compile(rf"^第{_NUM}[編章](?:\s|　|$)"), 1),
-    (re.compile(rf"^第{_NUM}節(?:\s|　|$)"), 2),
-    (re.compile(rf"^第{_NUM}(?:\s|　)"), 2),
-    (re.compile(rf"^第{_NUM}条(?:の{_NUM})?(?:\s|　|$)"), 3),
-    (re.compile(r"^【[^】]{1,40}】$"), 2),
-    (re.compile(r"^[■◆□◇]\s*\S"), 3),
-]
-_MAX_HEADING_CHARS = 60
-
-
-def heading_level(line: str) -> int:
-    """The level of a Japanese-style heading line, or 0. A heading is short and does not
-    end a sentence: `第12条 年次有給休暇` is one, `第12条 社員は…取得できる。` is not."""
-    text = line.strip()
-    if not text or len(text) > _MAX_HEADING_CHARS or text.endswith(("。", ".")):
-        return 0
-    for pattern, level in _HEADING_PATTERNS:
-        if pattern.match(text):
-            return level
-    return 0
 
 
 # --- dispatch ----------------------------------------------------------------------

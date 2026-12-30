@@ -14,7 +14,8 @@ from smartrag.core.kb.lock import kb_lock
 from smartrag.core.kb.runs import list_runs, record_failure
 from smartrag.core.operations import Home, add_source
 from smartrag.interfaces.console import create_console_app
-from smartrag.interfaces.console.app import _duration, _jst, _run_row
+from smartrag.interfaces.console.app import _duration, _job_view, _jst, _run_row
+from smartrag.interfaces.console.jobs import Job
 from tests.own_endpoint import KEY_ENV, URL_ENV, own_endpoint
 from tests.test_parallel_embedding import _Endpoint
 
@@ -145,6 +146,16 @@ def test_the_running_task_and_its_status(console, endpoint):
     second = console.post("/projects/0/kbs/legal/index/update", headers=ORIGIN)
     assert second.status_code == 409 and "already has a task running" in second.text
     _wait(console)
+
+
+@pytest.mark.parametrize("done, total, status", [
+    (0, None, "ファイルを数えています…"), (0, 0, "0 / 0 ファイル"),
+    (0, 200, "0 / 200 ファイル（0%）"), (3916, 35478, "3916 / 35478 ファイル（11%）"),
+    (199, 200, "199 / 200 ファイル（99%）"), (200, 200, "200 / 200 ファイル（100%）")])
+def test_the_status_shows_the_percentage_of_files_done(done, total, status):
+    job = Job(0, "legal", "new", datetime.now(timezone.utc), None, None, None, None,
+              total=total, done=done)
+    assert _job_view(job.snapshot())["status"] == status
 
 
 def test_cancelling_a_task(console, home, endpoint):

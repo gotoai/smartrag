@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -360,6 +361,62 @@ def test_remove_refuses_while_locked(home):
     with kb_lock(home.project_dir / "legal", "kb sync"), pytest.raises(KbLocked):
         home.remove("legal")
     assert (home.project_dir / "legal").exists()
+
+
+def test_a_kb_whose_files_are_in_use_is_left_whole(home, monkeypatch):
+    home.new("legal")
+    before = sorted(p.name for p in (home.project_dir / "legal").iterdir())
+
+    def in_use(self, target):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr("smartrag.core.kb.home._IN_USE_WAIT_SECONDS", 0.2)
+    with monkeypatch.context() as patched, pytest.raises(KbLocked, match="was not deleted"):
+        patched.setattr(Path, "rename", in_use)
+        home.remove("legal")
+    assert sorted(p.name for p in (home.project_dir / "legal").iterdir()) == before
+    assert home.kb_ids() == ("legal",)
+    assert home.remove("legal").files_left is None
+
+
+def test_remove_waits_for_a_short_use_to_end(home, monkeypatch):
+    home.new("legal")
+    rename, refusals = Path.rename, [1, 2]
+
+    def in_use_at_first(self, target):
+        if refusals:
+            refusals.pop()
+            raise PermissionError(13, "Access is denied")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", in_use_at_first)
+    home.remove("legal")
+    assert list(home.project_dir.iterdir()) == []
+
+
+def test_an_interrupted_delete_frees_the_id_and_is_finished_later(home, monkeypatch):
+    home.new("legal")
+    with monkeypatch.context() as patched:
+        patched.setattr("smartrag.core.kb.home.shutil.rmtree", lambda *a, **k: None)
+        left = home.remove("legal").files_left
+    assert left is not None and (Path(left) / CONFIG_FILE).is_file()
+    assert home.kb_ids() == ()
+    home.new("legal")
+    assert [p.name for p in home.project_dir.iterdir()] == ["legal"]
+
+
+def test_a_search_does_not_bring_back_a_removed_kb(home, tmp_path):
+    from smartrag.core.util.indexdb.store import SqliteIndex
+    from smartrag.core.util.indexdb.vectors import refresh_vectors
+
+    home.new("legal")
+    store = SqliteIndex.open(tmp_path / "index.db")
+    try:
+        home.remove("legal")
+        refresh_vectors(store, home.kb_dir("legal") / "cache", "space")
+    finally:
+        store.close()
+    assert not home.kb_dir("legal").exists()
 
 
 # --- locks -------------------------------------------------------------------------

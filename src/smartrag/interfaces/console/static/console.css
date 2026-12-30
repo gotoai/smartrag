@@ -182,6 +182,7 @@ button.link:hover { text-decoration: underline; }
 .sections:has(#provider option[value="mistral"]:checked) .pblock-mistral,
 .sections:has(#provider option[value="custom"]:checked) .pblock-custom { display: block; }
 input[readonly], select:disabled { background: var(--panel); color: var(--muted); }
+table.attributes { margin-bottom: 1rem; }
 .facts { width: auto; }
 .facts th { width: 12rem; font-size: 0.9rem; }
 .pre { white-space: pre-wrap; }
@@ -192,6 +193,7 @@ h1 .sub { font-size: 0.85rem; font-weight: 400; color: var(--muted); margin-left
 .frame:has(#topic-provider:target) .topics a[data-topic="provider"],
 .frame:has(#topic-chunk:target) .topics a[data-topic="chunk"],
 .frame:has(#topic-sources:target) .topics a[data-topic="sources"],
+.frame:has(#topic-attributes:target) .topics a[data-topic="attributes"],
 .frame:has(#topic-index:target) .topics a[data-topic="index"],
 .frame:has(#topic-schedule:target) .topics a[data-topic="schedule"],
 .frame:not(:has(.section:target)) .topics a[data-topic="basic"] {

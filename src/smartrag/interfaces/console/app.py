@@ -35,11 +35,13 @@ from smartrag.core.kb.filetypes import ALL_TYPES, FILE_TYPES, OTHER_TEXT, type_p
 from smartrag.core.kb.home import DEFAULT_PROJECT
 from smartrag.core.kb.lock import read_lock
 from smartrag.core.operations import (
+    AgentAttribute,
     ChunkSettings,
     EndpointSettings,
     Home,
     RunRow,
     add_source,
+    agent_attributes,
     list_projects,
     list_runs,
     list_sources,
@@ -74,6 +76,7 @@ KB_SECTIONS = (
     ("provider", "埋込APIプロバイダー"),
     ("chunk", "チャンク設定"),
     ("sources", "データソース"),
+    ("attributes", "属性"),
     ("index", "インデックス"),
     ("schedule", "スケジュール"),
 )
@@ -110,6 +113,9 @@ def _types_label(include: list[str], exclude: list[str]) -> str:
 
 TYPE_LABELS = {"string": "文字列", "number": "数値", "integer": "整数", "boolean": "真偽値"}
 FORMAT_LABELS = {"date": "日付", "date-time": "日時", "uri": "URI"}
+BASIC_NOTES = {"file_path": "このサーバー上のファイルのフルパス", "file_type": "ファイルの種類",
+               "indexed_at": "索引に入れた日時"}
+LINK_NOTE = "元の文書のURL（引用のリンク）"
 ROLE_NOTES = {"title": "文書のタイトルとして使います", "link": "引用のリンク（URL）として使います"}
 
 
@@ -149,6 +155,28 @@ def _schema_row(name: str, spec: dict[str, Any]) -> dict[str, str]:
         notes.append(f"検索結果では {ESCAPE}{name} になります")
     return {"name": name, "type": f"{TYPE_LABELS[spec['type']]}（{spec['type']}）",
             "description": spec.get("description", ""), "notes": " / ".join(notes)}
+
+
+def _attribute_groups(listed: list[AgentAttribute],
+                      shown: list[str] | None) -> list[tuple[str, list[dict[str, Any]]]]:
+    """The attributes agents can be shown, by group. `shown` replaces the saved choice with
+    the one just posted, after a refused save."""
+    groups: list[tuple[str, list[dict[str, Any]]]] = [("基本属性", []), ("拡張属性", [])]
+    for a in listed:
+        note = BASIC_NOTES.get(a.name, "") if a.basic else a.description or (
+            LINK_NOTE if a.name == "link" else "")
+        groups[0 if a.basic else 1][1].append({
+            "name": a.name, "shown": a.name in shown if shown is not None else not a.hidden,
+            "description": note, "example": a.example or "", "filterable": a.filterable,
+            "indexed": a.indexed, "pending": a.pending, "added": _jst(a.added_at)[:10]})
+    return groups
+
+
+def _no_way_to_open(listed: list[AgentAttribute]) -> bool:
+    """Whether agents get neither a file path nor a link, so users cannot open a source. A
+    link that the next sync brings counts."""
+    given = {a.name for a in listed if (a.indexed or a.pending) and not a.hidden}
+    return not given & {"file_path", "link"}
 
 
 JST = timezone(timedelta(hours=9), "JST")
@@ -248,6 +276,9 @@ def _job_view(snapshot: dict[str, Any]) -> dict[str, Any]:
         status = "ファイルを数えています…"
     else:
         status = f"{done} / {total} ファイル"
+        if snapshot["percent"] is not None:
+            # Rounded down, so 100% means every file is done.
+            status += f"（{int(snapshot['percent'])}%）"
     if snapshot["paused"]:
         remaining = "一時停止中"
     elif snapshot["remaining"] is None:
@@ -440,6 +471,12 @@ def create_console_app(root: Path, *, token: str, port: int,
                                {s.id: _types_label(s.include, s.exclude) for s in listed})
             context.setdefault("source_attributes", {
                 s.id: _attributes_folder(s.root, schema=False)["state"] for s in listed})
+            choices = agent_attributes(home, kb_id)
+            context["attribute_groups"] = _attribute_groups(
+                choices.attributes, context.pop("shown_attributes", None))
+            context["attributes_pending"] = any(a.pending for a in choices.attributes)
+            context["attributes_unreadable"] = choices.unreadable
+            context["no_way_to_open"] = _no_way_to_open(choices.attributes)
             job = jobs.current(home, kb_id)
             context.setdefault("job", _job_view(job.snapshot()) if job else None)
             holder = read_lock(home.kb_dir(kb_id))
@@ -654,6 +691,25 @@ def create_console_app(root: Path, *, token: str, port: int,
                                     basic={"title": title, "description": description},
                                     basic_error=exc)
         return RedirectResponse(f"{_kb_url(home, kb_id)}?saved=basic", status_code=303)
+
+    @app.post("/projects/{project}/kbs/{kb_id}/attributes", dependencies=[Depends(signed_in)])
+    async def kb_attributes_submit(request: Request, kb_id: str,
+                                   home: Home = in_project) -> Response:
+        data = await request.form()
+        # Only what the page listed changes: a sync may have added attributes since.
+        listed = [str(name) for name in data.getlist("listed")]
+        shown = [str(name) for name in data.getlist("shown")]
+
+        def save() -> None:
+            home.set(kb_id, hide=[name for name in listed if name not in shown], show=shown)
+
+        try:
+            await run_in_threadpool(save)
+        except SmartRAGError as exc:
+            return existing_kb_page(request, home, kb_id, exc.status, shown_attributes=shown,
+                                    attributes_error=exc)
+        return RedirectResponse(f"{_kb_url(home, kb_id)}?saved=attributes#topic-attributes",
+                                status_code=303)
 
     @app.post("/projects/{project}/kbs/{kb_id}/embedding", dependencies=[Depends(signed_in)])
     async def kb_embedding_submit(request: Request, kb_id: str,

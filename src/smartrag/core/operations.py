@@ -36,7 +36,13 @@ from smartrag.core.kb.sources import (
     test_source,
     update_source,
 )
-from smartrag.core.search.describe import KbDescribed, describe_kb
+from smartrag.core.search.describe import (
+    AgentAttribute,
+    AgentAttributes,
+    KbDescribed,
+    agent_attributes,
+    describe_kb,
+)
 from smartrag.core.search.models import (
     AttributeCondition,
     AttributeRange,
@@ -44,16 +50,19 @@ from smartrag.core.search.models import (
     KbCitation,
     KbReadResponse,
     KbSearchResponse,
+    Matched,
+    Place,
     ReadChunk,
     SearchFilter,
     SearchHit,
-    SideRanks,
 )
 from smartrag.core.search.query import search_kb
 from smartrag.core.search.read import read_chunk
 from smartrag.core.util.embedding.catalog import ProviderList, provider_list
 
 __all__ = [
+    "AgentAttribute",
+    "AgentAttributes",
     "AttributeCondition",
     "AttributeRange",
     "ChunkSettings",
@@ -71,6 +80,8 @@ __all__ = [
     "KbStatus",
     "KbUpdated",
     "KbVerified",
+    "Matched",
+    "Place",
     "ProjectList",
     "ProviderList",
     "ReadChunk",
@@ -78,7 +89,6 @@ __all__ = [
     "RunRow",
     "SearchFilter",
     "SearchHit",
-    "SideRanks",
     "SourceAdded",
     "SourceList",
     "SourceRemoved",
@@ -86,6 +96,7 @@ __all__ = [
     "SourceUpdated",
     "SyncReport",
     "add_source",
+    "agent_attributes",
     "describe_kb",
     "list_projects",
     "list_runs",

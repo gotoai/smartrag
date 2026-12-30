@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from smartrag.core.util.extract.tabular import ExtractError
-from smartrag.core.util.extract.units import Extracted, Unit, heading_level
+from smartrag.core.util.extract.units import Extracted, Unit
 
 _LATIN_END = re.compile(r"[A-Za-z0-9,.;:)\]]$")
 _LATIN_START = re.compile(r"^[A-Za-z0-9(\[]")
@@ -61,7 +61,7 @@ def _join_wrapped_lines(units: list[Unit], keep_apart: set[int] | None = None) -
     """Join lines that one paragraph was wrapped into. pdfminer often returns every
     printed line as its own box; a sentence split across them loses the character pairs
     at each break (keyword search) and reads as fragments (embedding). Lines join on the
-    same page only, and never across a sentence end, a heading, a new numbered item, or a
+    same page only, and never across a sentence end, a new numbered item, or a
     running header kept from the page furniture (`keep_apart`, by position in `units`)."""
     keep_apart = keep_apart or set()
     joined: list[Unit] = []
@@ -70,7 +70,6 @@ def _join_wrapped_lines(units: list[Unit], keep_apart: set[int] | None = None) -
         previous = joined[-1] if joined else None
         apart = position in keep_apart
         if (previous is not None and not apart and not previous_apart
-                and previous.kind == "text" and unit.kind == "text"
                 and previous.page == unit.page
                 and not _PARAGRAPH_END.search(previous.text)
                 and not _ITEM_START.match(unit.text)
@@ -176,9 +175,7 @@ def extract_pdf(path: Path) -> Extracted:
                 continue
             seen.add(key)
             kept_headers.add(len(extracted.units))
-        level = heading_level(text)
-        extracted.units.append(Unit(text, "heading" if level else "text", level=level,
-                                    page=page))
+        extracted.units.append(Unit(text, page=page))
     extracted.units = _join_wrapped_lines(extracted.units, kept_headers)
     if dropped:
         extracted.warnings.append(f"removed {dropped} repeated header/footer boxes")

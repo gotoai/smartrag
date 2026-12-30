@@ -77,7 +77,6 @@ import dataclasses
 import hashlib
 import json
 import os
-import re
 import tempfile
 import time
 from collections.abc import Callable, Iterable
@@ -131,7 +130,7 @@ from smartrag.core.util.embedding.settings import MAX_EMBEDDING_PARALLELISM
 from smartrag.core.util.extract.sniff import NEVER_TEXT, SNIFF_BYTES, looks_binary
 from smartrag.core.util.extract.tabular import ExtractError
 from smartrag.core.util.extract.units import Extracted, extract
-from smartrag.core.util.indexdb import SqliteIndex, lexify, version_mismatch
+from smartrag.core.util.indexdb import SqliteIndex, version_mismatch
 from smartrag.core.util.indexdb.store import (
     ChunkRow,
     DocumentRow,
@@ -160,7 +159,6 @@ Gate = Callable[[], None]
 returning yet; the time spent in it is recorded as `paused_ms`, not as work."""
 
 _MAX_ISSUES_LISTED = 200
-_PATH_SEPARATORS = re.compile(r"[/\\._\-]+")
 _HASH_BLOCK = 1 << 20
 
 
@@ -213,17 +211,12 @@ def doc_id_for(source: str, object_key: str) -> str:
 
 
 def _object_path(entry: ObjectEntry) -> str:
-    """Where the object is, for people and for the keyword index. The plan has filled it
-    in for a storage that gives no paths."""
+    """Where the object is. The plan has filled it in for a storage that gives no paths."""
     return entry.path if entry.path is not None else entry.name
 
 
 def _suffix(name: str) -> str:
     return PurePosixPath(name).suffix.lower()
-
-
-def _fts_path(path: str) -> str:
-    return lexify(_PATH_SEPARATORS.sub(" ", path))
 
 
 _TOO_LARGE = "larger than the limit of "
@@ -565,7 +558,7 @@ class _Run:
         text does not hold the file's name or path."""
         if self.store is not None and not self.report.dry_run:
             self.store.move_document(document.doc_id, document.parent_key, document.name,
-                                     document.path, _fts_path(document.path))
+                                     document.path)
         self.report.counts.moved += 1
 
     def _document_done(self, source: str, path: str, status: str, chunks: int,
@@ -752,7 +745,7 @@ class _Run:
         assert self.config.chunk is not None
         text, chunks = chunk_units(extracted.units, self.config.chunk)
         doc_id = doc_id_for(source, entry.key)
-        rows = self._chunk_rows(doc_id, _object_path(entry), chunks)
+        rows = self._chunk_rows(doc_id, chunks)
         started = time.monotonic()
         known: dict[str, bytes] = {}
         if self.donor is not None:
@@ -859,13 +852,9 @@ class _Run:
                                           f"dimensions, expected {self.dimensions}")
             row.embedding = vector
 
-    def _chunk_rows(self, doc_id: str, searchable_path: str,
-                    chunks: list[Chunk]) -> list[ChunkRow]:
-        """`searchable_path` is the document's path: folder names carry the user's own
-        taxonomy."""
+    def _chunk_rows(self, doc_id: str, chunks: list[Chunk]) -> list[ChunkRow]:
         rows: list[ChunkRow] = []
         occurrences: dict[str, int] = {}
-        path_text = _fts_path(searchable_path)
         for chunk in chunks:
             embed_text = chunk.embed_text()
             text_hash = _sha256(f"{self.space}\0{embed_text}")[:32]
@@ -878,8 +867,7 @@ class _Run:
                 prefix=chunk.prefix, heading_path=chunk.heading_path, page=chunk.page,
                 page_end=chunk.page_end, location=chunk.location, tokens=chunk.tokens,
                 text_hash=text_hash, vector_space=self.space, embedding=None,
-                fts_heading=heading, fts_body=body,
-                fts_path=path_text))
+                fts_heading=heading, fts_body=body))
         return rows
 
     # --- documents of sources no longer configured ---------------------------------
@@ -1046,10 +1034,11 @@ def _check_pipeline(store: SqliteIndex, report: SyncReport) -> None:
     held = store.meta(PIPELINE_HASH_KEY)
     if held is not None and held != report.pipeline_version_hash:
         raise ConfigError(
-            f"the index of kb {report.kb!r} was built with other chunk settings (pipeline "
-            f"version hash {held!r}, now {report.pipeline_version_hash!r}), so a sync cannot "
-            "add to it. Search still uses it. Go back to those settings, or build a new "
-            f"index with `smartrag run kb reindex --kb {report.kb}`.",
+            f"the index of kb {report.kb!r} was built with other chunk settings, or by a "
+            f"Smart RAG that reads files differently (pipeline version hash {held!r}, now "
+            f"{report.pipeline_version_hash!r}), so a sync cannot add to it. Search still uses "
+            f"it. Build a new index with `smartrag run kb reindex --kb {report.kb}`, or, if "
+            "only the settings changed, go back to them.",
             {"kb": report.kb, "index_hash": held, "config_hash": report.pipeline_version_hash})
 
 

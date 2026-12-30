@@ -46,7 +46,7 @@ def test_text_files_without_an_extractor_read_as_plain_text(tmp_path):
         ("text", 0, "import os"), ("text", 0, "def main():\n    return os.getcwd()")]
     readme = tmp_path / "README"
     readme.write_text("■ 使い方\n\n実行する。\n", encoding="utf-8")
-    assert _pairs(extract(readme).units) == [("heading", 3, "■ 使い方"), ("text", 0, "実行する。")]
+    assert _pairs(extract(readme).units) == [("text", 0, "■ 使い方"), ("text", 0, "実行する。")]
 
 
 def test_binary_and_never_text_files_are_unsupported(tmp_path):

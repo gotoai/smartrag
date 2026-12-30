@@ -1,8 +1,10 @@
 """`kb read`: a chunk widened to its neighbours, its section or its document.
 
 `section` is the run of chunks around the anchor that sit under the same headings; for a
-document with no headings, it is the whole document. Pages are cut at chunk boundaries
-by `max_chars`; a single chunk longer than that is cut and marked `truncated`.
+document with no headings, it is the whole document. The reading is cut into parts at chunk
+boundaries by `max_chars`; a single chunk longer than that is cut and marked `truncated`.
+The citation is that of the chunks returned, not of the chunk asked for, which may stand in
+another part.
 
 A chunk id that no longer exists while its document still does means the document was
 re-synced and that passage changed: `chunk_superseded`, naming the document, so the
@@ -18,7 +20,7 @@ from smartrag.core.errors import ChunkSuperseded, InvalidRequest, NotFound
 from smartrag.core.kb.home import Home
 from smartrag.core.search.cursors import binding as request_binding
 from smartrag.core.search.cursors import decode_cursor, encode_cursor
-from smartrag.core.search.models import KbCitation, KbReadResponse, ReadChunk, ReadScope
+from smartrag.core.search.models import KbCitation, KbReadResponse, Place, ReadChunk, ReadScope
 from smartrag.core.search.open_kb import open_kb
 
 _CHUNK_SQL = (
@@ -88,22 +90,41 @@ def read_chunk(home: Home, kb_id: str, chunk_id: str, *, scope: ReadScope = "chu
                 chunk_id=row["chunk_id"], ordinal=row["ordinal"], text=text,
                 prefix=row["prefix"] or "", heading_path=json.loads(row["heading_path"]),
                 page=row["page"], page_end=row["page_end"], location=row["location"]))
+        where = _extent(views)
         doc = kb.attributes([(anchor["source_id"], anchor["path"])]).get(
             (anchor["source_id"], anchor["path"]))
         return KbReadResponse(
             kb=kb_id, chunk_id=chunk_id, doc_id=anchor["doc_id"], scope=scope,
             title=(doc.title if doc else None) or anchor["title"] or anchor["path"].rsplit("/", 1)[-1],
             citation=KbCitation(source_id=anchor["source_id"], path=anchor["path"],
-                                file_path=kb.file_path(anchor["source_id"], anchor["path"]), page=anchor["page"],
-                                page_end=anchor["page_end"], location=anchor["location"],
-                                heading_path=json.loads(anchor["heading_path"]),
-                                link=doc.link if doc else None),
-            attributes=doc.attributes if doc else {}, indexed_at=anchor["indexed_at"], chunks=views, total_chunks=len(selected),
-            truncated=truncated, page=index + 1,
+                                file_path=kb.file_path(anchor["source_id"], anchor["path"]),
+                                link=doc.link if doc else None, **where.model_dump()),
+            asked_for=Place(page=anchor["page"], page_end=anchor["page_end"],
+                            location=anchor["location"],
+                            heading_path=json.loads(anchor["heading_path"])),
+            attributes=doc.attributes if doc else {}, indexed_at=anchor["indexed_at"],
+            chunks=views, total_chunks=len(selected),
+            truncated=truncated, page=index + 1, pages=len(pages),
             next_cursor=encode_cursor(index + 1, bound, generation)
             if index + 1 < len(pages) else None)
     finally:
         kb.close()
+
+
+def _extent(chunks: list[ReadChunk]) -> Place:
+    """The pages from the first chunk to the last, and the headings and location they share."""
+    pages = [p for c in chunks for p in (c.page, c.page_end) if p is not None]
+    locations = {c.location for c in chunks}
+    shared = chunks[0].heading_path
+    for chunk in chunks[1:]:
+        same = 0
+        for ours, theirs in zip(shared, chunk.heading_path, strict=False):
+            if ours != theirs:
+                break
+            same += 1
+        shared = shared[:same]
+    return Place(page=min(pages, default=None), page_end=max(pages, default=None),
+                 location=locations.pop() if len(locations) == 1 else None, heading_path=shared)
 
 
 def _scope_range(chunks: list[sqlite3.Row], at: int, scope: ReadScope, window: int) -> tuple[int, int]:

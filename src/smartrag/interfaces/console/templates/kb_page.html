@@ -327,6 +327,62 @@
     {% endif %}
   </section>
 
+  <section id="topic-attributes" class="section">
+    <h2>属性</h2>
+    {% if kb and kb.kind == "remote" %}
+    <p class="empty">リモートの知識ベースでは、エージェントに見せる属性はリモートのサーバーが決めます。</p>
+    {% elif kb %}
+      {% if saved == "attributes" %}
+    <div class="notice"><p>属性の設定を保存しました。エージェントの次の検索から反映されます。</p></div>
+      {% endif %}
+      {% if attributes_error %}
+    <div class="notice notice-error">
+      <p>保存できませんでした。</p>
+      <p><code>{{ attributes_error.code }}</code>: {{ attributes_error.message }}</p>
+    </div>
+      {% endif %}
+      {% if no_way_to_open %}
+    <div class="notice"><p>エージェントには file_path も link も渡りません。回答を読む人が元の文書を開けなくなります。</p></div>
+      {% endif %}
+      {% for source, reason in attributes_unreadable.items() %}
+    <div class="notice notice-error"><p>ソース <code>{{ source }}</code> の .attributes フォルダを読めませんでした: {{ reason }}</p></div>
+      {% endfor %}
+    <p>エージェントに見せる文書の属性を選びます。選ばない属性は、検索結果に含まれず、エージェントの絞り込みにも使えません。</p>
+    <form id="kb-attributes" method="post" action="{{ kb_url }}/attributes#topic-attributes">
+      <table class="attributes">
+        <thead><tr><th>見せる</th><th>属性</th><th>説明</th><th>例</th><th>絞り込み</th></tr></thead>
+        {% for group, rows in attribute_groups %}
+        <tbody>
+          <tr><th class="group" colspan="5">{{ group }}</th></tr>
+          {% for a in rows %}
+          <tr>
+            <td><input type="hidden" name="listed" value="{{ a.name }}"><input type="checkbox" name="shown" value="{{ a.name }}" aria-label="{{ a.name }}"{% if a.shown %} checked{% endif %}></td>
+            <td><code>{{ a.name }}</code>{% if a.added %}<div class="detail">{{ a.added }} に追加</div>{% endif %}{% if a.pending %}<div class="detail">未同期</div>{% elif not a.indexed %}<div class="detail">今の索引にはありません</div>{% endif %}</td>
+            <td>{{ a.description }}</td>
+            <td class="detail">{{ a.example | truncate(80, true, "…") }}</td>
+            <td class="nowrap">{% if a.filterable and a.pending %}同期後に可{% elif a.filterable %}可{% else %}—{% endif %}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="empty">ありません。ソースに .attributes フォルダがあれば、その属性がここに表示されます。</td></tr>
+          {% endfor %}
+        </tbody>
+        {% endfor %}
+      </table>
+      <div class="actions"><button type="submit">保存</button></div>
+    </form>
+    <ul class="hint index-help">
+      <li>タイトル、ページ、見出し、文書内の位置は、引用に必要なため常に渡します。</li>
+      {% if attributes_pending %}
+      <li>「未同期」の属性は、次の同期の後にエージェントに見えるようになります。見せたくない属性は、同期の前に外せます。</li>
+      {% endif %}
+      <li>同期で新しく増えた属性は、ここで外すまでエージェントに見えます。</li>
+      <li>アクセス制限ではありません。このコンソールとコマンドにはすべて表示され、文書の本文に同じ情報があればエージェントは読めます。</li>
+    </ul>
+    {% else %}
+    <p class="empty">属性は「作成」の後に、この知識ベースのページで選べます。</p>
+    {% endif %}
+  </section>
+
   <section id="topic-index" class="section">
     <h2>インデックス</h2>
     {% if kb and kb.kind == "remote" %}

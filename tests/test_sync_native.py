@@ -84,7 +84,7 @@ def token(home):
 
 def found(home, text, **options):
     return [hit.citation.path for hit in
-            search_kb(home, "legal", text, search_mode="keyword", **options).results]
+            search_kb(home, "legal", f'"{text}"', **options).results]
 
 
 def changed(report):
@@ -188,8 +188,7 @@ def test_a_renamed_file_keeps_its_id_and_its_vectors(home, drive, keys):
     assert drive.reads == [] and embedder.calls == []
     assert query(home, "SELECT id, chunk_id, embedding FROM chunks ORDER BY id") == before
     moved = ["policies/travel/vacation.md"]
-    assert found(home, "vacation") == moved  # by the new name,
-    assert found(home, "leave") == moved     # the heading,
+    assert found(home, "leave") == moved     # by the heading,
     assert found(home, "holiday") == moved   # and the text
     assert found(home, "holiday", filters=SearchFilter(path_prefix="policies/travel")) == moved
 
@@ -200,8 +199,7 @@ def test_a_renamed_folder_moves_every_document_in_it(home, drive, keys):
     drive.move(keys["policies"], name="handbook")
     assert changed(sync(home)) == {"moved": 2, "unchanged": 1} and drive.reads == []
     assert paths(home) == ["handbook/leave.md", "handbook/travel/trips.md", "readme.md"]
-    assert found(home, "policies") == []
-    assert sorted(found(home, "handbook")) == ["handbook/leave.md", "handbook/travel/trips.md"]
+    assert found(home, "holiday") == ["handbook/leave.md"]
     assert changed(sync(home)) == {"unchanged": 3}
     drive.add("late.md", "# Late\n\nAdded afterwards.\n", keys["travel"])
     sync(home)
@@ -231,7 +229,7 @@ def test_a_new_tag_and_place_on_the_same_bytes(home, drive, keys):
     drive.write(keys["leave"], "# Leave\n\nHoliday rules for staff.\n")
     embedder = FakeEmbedder()
     assert changed(sync(home, embedder)) == {"moved": 1, "unchanged": 2}
-    assert embedder.calls == [] and found(home, "vacation") == ["policies/vacation.md"]
+    assert embedder.calls == [] and found(home, "holiday") == ["policies/vacation.md"]
     assert query(home, "SELECT content_tag FROM documents WHERE name = 'vacation.md'") == [
         ("c2",)]
 
@@ -242,7 +240,7 @@ def test_a_new_extension_is_read_again(home, drive):
     sync(home)
     drive.move(key, name="page.html")
     assert changed(sync(home)) == {"updated": 1, "unchanged": 3}
-    hit = search_kb(home, "legal", "smoking", search_mode="keyword").results[0]
+    hit = search_kb(home, "legal", '"smoking"').results[0]
     assert read_chunk(home, "legal", hit.chunk_id).chunks[0].text.endswith(
         "Smoking is not allowed.")
 
@@ -329,7 +327,7 @@ def test_no_copy_is_left_behind(home, monkeypatch, tmp_path):
 
 def test_a_citation_has_no_file_path(home):
     sync(home)
-    citation = search_kb(home, "legal", "holiday", search_mode="keyword").results[0].citation
+    citation = search_kb(home, "legal", '"holiday"').results[0].citation
     assert citation.path == "policies/leave.md" and citation.file_path is None
 
 
@@ -516,7 +514,7 @@ def attributes(drive):
 
 
 def shown(home):
-    return search_kb(home, "legal", "holiday", search_mode="keyword").results[0].attributes
+    return search_kb(home, "legal", '"holiday"').results[0].attributes
 
 
 def test_attributes_are_read_through_the_storage(home, drive, attributes):

@@ -8,12 +8,11 @@ after 300 s). Here:
 * each kb keeps one embedder for the life of the process, built on first use;
 * a query waits `QUERY_TIMEOUT` seconds with one retry: a healthy endpoint embeds one
   query in well under a second;
-* after a failure, the vector side is skipped for `COOLDOWN` seconds, so each search
-  falls back to keywords at once instead of waiting out the timeout again.
+* after a failure, the endpoint is not asked again for `COOLDOWN` seconds, so a search
+  that needs it fails or does without at once instead of waiting out the timeout again.
 
 An endpoint that cannot be configured (its base URL's `${VAR}` unset) counts as
-unavailable: search still returns keyword results, with `search_mode` `keyword`, rather
-than failing. An unset or empty API key is not an error: no key is sent.
+unavailable: searches for quoted terms still work. An unset or empty API key is not an error: no key is sent.
 """
 
 from __future__ import annotations

@@ -12,6 +12,7 @@ from smartrag.core.errors import (
     ChunkSuperseded,
     ConfigError,
     CursorExpired,
+    EmbedderUnavailable,
     IndexNotReady,
     InvalidRequest,
     NotFound,
@@ -40,6 +41,12 @@ def agent_error(err: Exception, kb_id: str | None = None) -> AgentError:
         return AgentError(code="cursor_expired",
                           message="The knowledge base was updated since this cursor was issued.",
                           hint="Repeat the request without a cursor.")
+    if isinstance(err, EmbedderUnavailable):
+        return AgentError(code=err.code,
+                          message="Searching by meaning is not possible now: the embedding "
+                                  "service is unavailable.",
+                          hint="Search for exact terms in double quotes, which works without "
+                               "it, and tell the user.")
     if isinstance(err, InvalidRequest):
         return AgentError(code="invalid_request", message=err.message,
                           hint="Correct the arguments and try again.")

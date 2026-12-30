@@ -876,7 +876,7 @@ def test_a_remote_kb_has_no_chunk_settings(signed_in, home):
 
 
 def _sources_section(page: str) -> str:
-    return page[page.index('id="topic-sources"'):page.index('id="topic-index"')]
+    return page[page.index('id="topic-sources"'):page.index('id="topic-attributes"')]
 
 
 @pytest.fixture

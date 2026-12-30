@@ -1,29 +1,33 @@
-"""`kb search`: hybrid keyword + vector search over one kb.
+"""`kb search`: exact terms and a meaning over one kb.
 
-1. Keyword side: BM25 over the bigram FTS index (headings weigh 2, body 1, path 0.5).
-2. Vector side: the query embedded as a query, cosine against the normalised chunk vectors.
-3. Reciprocal rank fusion (k = 60) of the two candidate lists.
-4. At most `max_per_doc` chunks per document, or one per document for `group_by=document`.
-5. The requested page, with snippets around the best keyword match.
+1. The query is read (`grammar`): quoted terms are a condition, the rest is a meaning.
+2. The filters and the condition say which chunks are considered. A condition is met within
+   one chunk: its text, the header of its table, or its heading path.
+3. One score orders them. With a meaning: the cosine similarity of the chunk's vector and
+   the meaning's. With a condition alone: BM25 over its distinct terms, where a term in a
+   heading counts twice. The two are never mixed, and neither depends on the page asked
+   for, so pages follow on from each other.
+4. At most `max_per_doc` chunks per document come first, so that one long document cannot
+   fill the page; the other chunks follow, best first, so nothing is out of reach. For
+   `group_by=document`, one chunk per document and no more.
+5. The requested page, with the part of each chunk that shows the most of the query.
 
 With `partition_by`, the documents the filters leave are split by a key (an attribute or
-`source`), and each partition contributes its best `top` hits. The score stays global:
-both sides rank every chunk the filters leave, not a pool of the best, so a partition's
-hits sit where they rank overall, and pages run through all partitions in that order.
+`source`), and each partition contributes its best `top` hits, in the order of the one score.
 
-If the embedding endpoint cannot be reached, a hybrid search returns the keyword results
-alone, with `search_mode` `keyword` and the reason in `fallback_reason`; a vector-only
-search fails. Results are evidence only: there is no answer field.
+If the embedding endpoint cannot be reached, a query with a condition is ranked by BM25, with
+the reason in `fallback_reason`; a query that is only a meaning fails. Results are evidence
+only: there is no answer field.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
-import unicodedata
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,24 +41,25 @@ from smartrag.core.search.filters import (
     documents_clause,
     filter_sql,
     matching_documents,
+    named_documents,
     partitioning,
 )
+from smartrag.core.search.grammar import ParsedQuery, parse_query
 from smartrag.core.search.models import (
     CompactHit,
     GroupBy,
     IndexDescription,
     KbCitation,
     KbSearchResponse,
+    Matched,
     Partitions,
     SearchFilter,
     SearchHit,
-    SearchMode,
-    SideRanks,
 )
 from smartrag.core.search.open_kb import OpenKb, open_kb
 from smartrag.core.search.query_vectors import QueryVectorCache
 from smartrag.core.util.embedding.api import Embedder, open_embedder, resolve
-from smartrag.core.util.indexdb import fts_query
+from smartrag.core.util.indexdb import Findable, fts_phrase, lexify, pieces_of
 from smartrag.core.util.indexdb.vectors import load_vectors
 
 DEPTH_CAP = 200
@@ -67,25 +72,27 @@ MAX_COMPACT_LIMIT = 100
 MAX_TOP = 10
 """Hits per partition: past ten, a search filtered to that one value serves better."""
 COMPACT_SNIPPET = 120
-RRF_K = 60
-BASE_POOL = 50
 MAX_QUERY_CHARS = 2000
-_BM25_WEIGHTS = "2.0, 1.0, 0.5"  # heading, body, path
-_CJK = re.compile(r"[々぀-ヿ㐀-䶿一-鿿豈-﫿]+")
+_BM25_WEIGHTS = "2.0, 1.0"  # heading, body
+_MIN_FTS_IDF = 1e-6  # what FTS5's bm25() uses for a term in over half of the chunks
+_SENTENCE_END = re.compile(r"[。．!?！？\n]\s*|\.\s+")
 
-Ranked = tuple[int, float, tuple[int | None, int | None]]
-"""A chunk's id, fused score, and its (keyword, vector) ranks."""
+Ranked = tuple[int, float]
+"""A chunk's id and score."""
+Span = tuple[int, int]
 
 
 def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int | None = None,
-              cursor: str | None = None, search_mode: SearchMode = "hybrid",
+              cursor: str | None = None,
               group_by: GroupBy = "chunk", max_per_doc: int = 3,
               filters: SearchFilter | None = None, include: Iterable[str] = (),
               snippet_chars: int | None = None, partition_by: str | None = None,
               top: int = 1, compact: bool | None = None,
+              hidden_attributes: Collection[str] = (),
               embedder: Embedder | None = None) -> KbSearchResponse:
     """`compact` is on by default with `partition_by`, off without; `snippet_chars`
-    defaults to 300 characters, 120 for compact hits."""
+    defaults to 300 characters, 120 for compact hits. Neither a filter nor `partition_by`
+    may use one of `hidden_attributes`; leaving them out of the results is the caller's."""
     started = time.monotonic()
     filters = filters or SearchFilter()
     include = set(include)
@@ -94,10 +101,11 @@ def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int 
         snippet_chars = COMPACT_SNIPPET if compact else 300
     _validate(query, limit, page, cursor, max_per_doc, snippet_chars, include, partition_by,
               top, compact)
+    parsed = parse_query(query)
     kb = open_kb(home, kb_id, check_space=True)
     try:
         bound = request_binding("kb-search", kb_id, query, filters.model_dump(mode="json"),
-                                search_mode, group_by, max_per_doc, partition_by, top)
+                                group_by, max_per_doc, partition_by, top)
         offset = (decode_cursor(cursor, bound, kb.store.generation()) if cursor
                   else ((page or 1) - 1) * limit)
         depth = PARTITION_DEPTH_CAP if partition_by else DEPTH_CAP
@@ -107,16 +115,16 @@ def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int 
         # Before the index is pinned, so that a slow endpoint does not hold it.
         q: np.ndarray | None = None
         fallback_reason: str | None = None
-        ran: SearchMode = search_mode
-        if search_mode in ("hybrid", "vector"):
+        by_meaning = bool(parsed.meaning)
+        if by_meaning:
             try:
-                q = _query_vector(kb, query, embedder)
+                q = _query_vector(kb, parsed.meaning, embedder)
             except EmbedderUnavailable as exc:
-                if search_mode == "vector":
+                if not parsed.groups:
                     raise
                 fallback_reason = f"the embedding endpoint is unavailable ({exc.message}); " \
-                                  "keyword results only"
-                ran = "keyword"
+                                  "the unquoted text was not used"
+                by_meaning = False
         kb.store.pin()
         generation = kb.store.generation()
         if cursor:
@@ -124,41 +132,51 @@ def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int 
         where, args = filter_sql(filters)
         if filters.attributes:
             clause, extra = documents_clause(
-                matching_documents(kb.store, filters.attributes))
+                matching_documents(kb.store, filters.attributes, hidden_attributes))
+            where, args = f"{where} AND {clause}", args + extra
+        if filters.document is not None:
+            clause, extra = documents_clause(named_documents(
+                kb.store, filters.document, hide_file_names="file_path" in hidden_attributes))
             where, args = f"{where} AND {clause}", args + extra
         split: Partitioning | None = None
-        pool: int | None = None
         if partition_by:
             docs = [row[0] for row in kb.store.db.execute(
                 f"SELECT d.doc_id FROM documents d WHERE {where}", args)]
-            split = partitioning(kb.store, partition_by, docs, filters.attributes)
+            split = partitioning(kb.store, partition_by, docs, filters.attributes,
+                                 hidden_attributes)
             clause, extra = documents_clause(sorted(split.of))
             where, args = f"{where} AND {clause}", args + extra
+
+        left: _Chunks | None = None
+        terms: list[_Term] = []
+        if parsed.groups:
+            terms = _find(kb, parsed, scored=not by_meaning)
+            left = _Chunks.among(kb, where, args, _meeting(parsed, terms))
+        elif split is not None or not filters.is_empty():
+            left = _Chunks.read(kb, where, args)
+        if by_meaning:
+            scored = _similarity(kb, q, left)
         else:
-            pool = max(BASE_POOL, 2 * (offset + limit)) * (3 if group_by == "document" else 1)
-        left = (_Chunks.read(kb, where, args)
-                if split is not None or not filters.is_empty() else None)
+            assert left is not None
+            scored = left.ids, _bm25(terms, left)
 
-        keyword = vector = _NONE
-        if search_mode in ("hybrid", "keyword"):
-            keyword = _keyword(kb, query, pool, left)
-        if q is not None:
-            vector = _vector(kb, q, pool, left)
-
-        per_doc = 1 if group_by == "document" else max_per_doc
+        per_doc = None if group_by == "document" else max_per_doc
         need = offset + limit + 1
-        fused = _fuse(keyword, vector)
         if split is not None and left is not None:
-            ordered = _select_partitioned(kb, fused, left, split, per_doc, top, need)
+            ordered = _select_partitioned(kb, scored, left, split, per_doc, top, need)
         else:
-            ordered = _select(kb, fused, per_doc, need)
+            ordered = _best(kb, scored, left, per_doc, need)
         window = ordered[offset:offset + limit]
         end = offset + len(window)
         more = end < len(ordered) and end < depth
-        hits = _hydrate(kb, window, offset, query, include, snippet_chars, split, compact)
+        hits = _hydrate(kb, window, offset, parsed, terms, include, snippet_chars, split, compact)
         assert kb.config.embedding is not None
         return KbSearchResponse(
-            kb=kb_id, query_id="q_" + uuid.uuid4().hex[:12], query=query, search_mode=ran,
+            kb=kb_id, query_id="q_" + uuid.uuid4().hex[:12], query=query,
+            condition=parsed.condition,
+            matched=None if left is None else Matched(
+                chunks=left.ids.size, documents=np.unique(left.docs).size),
+            ranked_by="meaning" if by_meaning else "keyword",
             fallback_reason=fallback_reason, group_by=group_by,
             partitions=None if split is None else Partitions(
                 key=split.key, top=top, count=len(set(split.of.values())),
@@ -207,10 +225,14 @@ def _validate(query: str, limit: int, page: int | None, cursor: str | None, max_
                              "give compact=false, or read the chunk")
 
 
-# --- the two sides -----------------------------------------------------------------
+# --- which chunks ------------------------------------------------------------------
 
 
 _NONE = np.zeros(0, dtype=np.int64)
+_FEW = 5000
+
+Scored = tuple[np.ndarray, np.ndarray]
+"""Chunk ids and their scores."""
 
 
 @dataclass
@@ -232,6 +254,16 @@ class _Chunks:
         pairs.sort(order="id")
         return cls(np.ascontiguousarray(pairs["id"]), np.ascontiguousarray(pairs["doc"]))
 
+    @classmethod
+    def among(cls, kb: OpenKb, where: str, args: list[object], ids: np.ndarray) -> _Chunks:
+        """As `read`, and only those of `ids`."""
+        if ids.size <= _FEW:
+            return cls.read(kb, f"{where} AND c.id IN (SELECT value FROM json_each(?))",
+                            [*args, json.dumps(ids.tolist())])
+        every = cls.read(kb, where, args)
+        keep = np.isin(every.ids, ids, assume_unique=True)
+        return cls(every.ids[keep], every.docs[keep])
+
     def positions(self, ids: np.ndarray) -> np.ndarray:
         """Where `ids` sit in `self.ids`; -1 for those not left."""
         if not self.ids.size:
@@ -240,29 +272,57 @@ class _Chunks:
         return np.where(self.ids[at] == ids, at, -1)
 
 
-def _keyword(kb: OpenKb, query: str, pool: int | None, left: _Chunks | None) -> np.ndarray:
-    """The best `pool` matches among the chunks left, or all of them when `pool` is None.
-    BM25 ranks every match in the FTS index alone; the filters apply to its ids after."""
-    match = fts_query(query)
-    if not match:
-        return _NONE
-    sql = f"SELECT rowid FROM chunk_fts WHERE chunk_fts MATCH ? ORDER BY bm25(chunk_fts, " \
-          f"{_BM25_WEIGHTS})"
-    if left is None:
-        cursor = kb.store.db.execute(f"{sql} LIMIT ?", (match, -1 if pool is None else pool))
-        return np.fromiter((row[0] for row in cursor), dtype=np.int64)
-    cursor = kb.store.db.execute(sql, (match,))
-    found: list[np.ndarray] = []
-    count = 0
-    while batch := cursor.fetchmany(50_000):
-        ids = np.fromiter((row[0] for row in batch), dtype=np.int64, count=len(batch))
-        ids = ids[left.positions(ids) >= 0]
-        found.append(ids)
-        count += ids.size
-        if pool is not None and count >= pool:
-            break
-    ranked = np.concatenate(found) if found else _NONE
-    return ranked if pool is None else ranked[:pool]
+@dataclass
+class _Term:
+    """A quoted term and the chunks that contain it, sorted by id."""
+
+    text: str
+    ids: np.ndarray
+    scores: np.ndarray | None
+
+
+def _find(kb: OpenKb, parsed: ParsedQuery, *, scored: bool) -> list[_Term]:
+    """Each distinct term of the condition, in the FTS index of the whole kb: a filter
+    changes neither how rare a term is nor its score."""
+    total = int(kb.store.db.execute("SELECT count(*) FROM chunks").fetchone()[0])
+    found: list[_Term] = []
+    for term in parsed.terms:
+        columns = f"rowid, bm25(chunk_fts, {_BM25_WEIGHTS})" if scored else "rowid, 0.0"
+        rows = kb.store.db.execute(f"SELECT {columns} FROM chunk_fts WHERE chunk_fts MATCH ? "
+                                   "ORDER BY rowid", (fts_phrase(term),))
+        pairs = np.fromiter(((row[0], row[1]) for row in rows),
+                            dtype=[("id", np.int64), ("score", np.float64)])
+        ids = np.ascontiguousarray(pairs["id"])
+        # FTS5 weighs a term in over half of the chunks as next to nothing. Its score holds
+        # that weight as a factor, so it is replaced with one that stays positive.
+        n = ids.size
+        fts_idf = max(math.log((total - n + 0.5) / (n + 0.5)), _MIN_FTS_IDF)
+        idf = math.log(1 + (total - n + 0.5) / (n + 0.5))
+        found.append(_Term(term, ids, -pairs["score"] / fts_idf * idf if scored else None))
+    return found
+
+
+def _meeting(parsed: ParsedQuery, terms: list[_Term]) -> np.ndarray:
+    """The chunks that hold at least one term of every group."""
+    ids_of = {lexify(term.text): term.ids for term in terms}
+    met: np.ndarray | None = None
+    for group in parsed.groups:
+        any_of = np.unique(np.concatenate([ids_of[lexify(term)] for term in group]))
+        met = any_of if met is None else np.intersect1d(met, any_of, assume_unique=True)
+    return _NONE if met is None else met
+
+
+# --- their scores ------------------------------------------------------------------
+
+
+def _bm25(terms: list[_Term], left: _Chunks) -> np.ndarray:
+    scores = np.zeros(left.ids.size, dtype=np.float64)
+    for term in terms:
+        if term.scores is None:
+            continue
+        at = left.positions(term.ids)
+        scores[at[at >= 0]] += term.scores[at >= 0]
+    return scores
 
 
 def _query_vector(kb: OpenKb, query: str, embedder: Embedder | None) -> np.ndarray | None:
@@ -282,102 +342,132 @@ def _query_vector(kb: OpenKb, query: str, embedder: Embedder | None) -> np.ndarr
     return q / (float(np.linalg.norm(q)) or 1.0)
 
 
-def _vector(kb: OpenKb, q: np.ndarray, pool: int | None, left: _Chunks | None) -> np.ndarray:
-    """The `pool` chunks nearest the query among those left, or all of them when `pool`
-    is None."""
+def _similarity(kb: OpenKb, q: np.ndarray | None, left: _Chunks | None) -> Scored:
+    """The cosine similarity of the query's vector to every chunk left. Without `q` the
+    index holds no vectors."""
     assert kb.config.embedding is not None
+    if q is None:
+        return _NONE, np.zeros(0)
     vectors = load_vectors(kb.store, kb.kb_dir / "cache", resolve(kb.config.embedding).space.key)
     if not vectors.rows:
-        return _NONE
+        return _NONE, np.zeros(0)
     if q.shape[0] != vectors.dimensions:
         raise ConfigError(f"the query vector has {q.shape[0]} dimensions but the index holds "
                           f"{vectors.dimensions}")
-    return np.asarray(vectors.top(q, vectors.rows if pool is None else pool,
-                                  None if left is None else left.ids), dtype=np.int64)
+    return vectors.scores(q, None if left is None else left.ids)
 
 
-@dataclass
-class _Fused:
-    """Every chunk either side ranked, best fused score first (ties by id), with its rank
-    on each side (0: not ranked there)."""
-
-    ids: np.ndarray
-    scores: np.ndarray
-    keyword: np.ndarray
-    vector: np.ndarray
-
-    def item(self, i: int) -> Ranked:
-        k, v = int(self.keyword[i]), int(self.vector[i])
-        return int(self.ids[i]), float(self.scores[i]), (k or None, v or None)
+# --- the best of them --------------------------------------------------------------
 
 
-def _fuse(keyword: np.ndarray, vector: np.ndarray) -> _Fused:
-    ids, inverse = np.unique(np.concatenate([keyword, vector]), return_inverse=True)
-    sides = np.concatenate([np.arange(1, keyword.size + 1), np.arange(1, vector.size + 1)])
-    scores = np.bincount(inverse, weights=1.0 / (RRF_K + sides), minlength=ids.size)
-    ranks = np.zeros((2, ids.size), dtype=np.int64)
-    ranks[0, inverse[:keyword.size]] = np.arange(1, keyword.size + 1)
-    ranks[1, inverse[keyword.size:]] = np.arange(1, vector.size + 1)
+def _ranked(scored: Scored, most: int | None = None) -> Scored:
+    """Best first, chunks of the same score in the order they were indexed. At least the
+    `most` best, and all that share the last one's score."""
+    ids, scores = scored
+    scores = np.round(scores.astype(np.float64), 6)
+    if most is not None and most < ids.size:
+        keep = scores >= np.partition(scores, ids.size - most)[ids.size - most]
+        ids, scores = ids[keep], scores[keep]
     order = np.lexsort((ids, -scores))
-    return _Fused(ids[order], scores[order], ranks[0, order], ranks[1, order])
+    return ids[order], scores[order]
 
 
-def _select(kb: OpenKb, fused: _Fused, per_doc: int, need: int) -> list[Ranked]:
-    """The fused list, best first, with at most `per_doc` chunks per document; it stops
-    once it holds `need`."""
-    taken: dict[str, int] = {}
+def _best(kb: OpenKb, scored: Scored, left: _Chunks | None, per_doc: int | None,
+          need: int) -> list[Ranked]:
+    """The first `need` of the results. `per_doc` as `_select` takes it."""
+    most = max(200, 4 * need)
+    while True:
+        ranked = _ranked(scored, most)
+        whole = ranked[0].size == scored[0].size
+        kept = _select(kb, ranked, left, per_doc, need, whole=whole)
+        if len(kept) >= need or whole:
+            return kept
+        most *= 8  # long documents filled the list
+
+
+def _select(kb: OpenKb, ranked: Scored, left: _Chunks | None, per_doc: int | None,
+            need: int, *, whole: bool) -> list[Ranked]:
+    """The first `need` chunks: the best, at most `per_doc` of each document, and after all
+    of those, the others. Without `per_doc`, one chunk of each document and no others.
+    What comes after the last of the former is known only when `ranked` is the `whole`
+    list."""
+    docs_of = _documents(kb) if left is None else (
+        lambda ids: left.docs[left.positions(ids)].tolist())
+    taken: dict[object, int] = {}
     kept: list[Ranked] = []
-    for start in range(0, fused.ids.size, 500):
-        ids = [int(i) for i in fused.ids[start:start + 500]]
-        marks = ",".join("?" * len(ids))
-        doc_of = {int(row[0]): str(row[1]) for row in kb.store.db.execute(
-            f"SELECT c.id, c.doc_id FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
-            f"WHERE c.id IN ({marks}) AND d.status = 'ok'", ids)}
-        for offset, rowid in enumerate(ids):
-            doc = doc_of.get(rowid)
-            if doc is None or taken.get(doc, 0) >= per_doc:
+    others: list[Ranked] = []
+    for start in range(0, ranked[0].size, 500):
+        ids, scores = ranked[0][start:start + 500], ranked[1][start:start + 500]
+        for rowid, score, doc in zip(ids.tolist(), scores.tolist(), docs_of(ids), strict=True):
+            if doc is None:
+                continue
+            if taken.get(doc, 0) >= (per_doc or 1):
+                if len(others) < need:
+                    others.append((rowid, score))
                 continue
             taken[doc] = taken.get(doc, 0) + 1
-            kept.append(fused.item(start + offset))
+            kept.append((rowid, score))
             if len(kept) >= need:
                 return kept
+    if whole and per_doc is not None:
+        kept += others[:need - len(kept)]
     return kept
 
 
-def _select_partitioned(kb: OpenKb, fused: _Fused, left: _Chunks, split: Partitioning,
-                        per_doc: int, top: int, need: int) -> list[Ranked]:
-    """As `_select`, with at most `top` chunks per partition. Every ranked chunk is among
-    those left, so its document comes from `left`, without reading chunk rows."""
+def _documents(kb: OpenKb) -> Callable[[np.ndarray], list[object]]:
+    """Gives each chunk's document; None for a chunk whose document is not searchable."""
+    def look_up(ids: np.ndarray) -> list[object]:
+        marks = ",".join("?" * ids.size)
+        doc_of = dict(kb.store.db.execute(
+            f"SELECT c.id, d.rowid FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
+            f"WHERE c.id IN ({marks}) AND d.status = 'ok'", ids.tolist()).fetchall())
+        return [doc_of.get(rowid) for rowid in ids.tolist()]
+    return look_up
+
+
+def _select_partitioned(kb: OpenKb, scored: Scored, left: _Chunks, split: Partitioning,
+                        per_doc: int | None, top: int, need: int) -> list[Ranked]:
+    """The first `need` of what the partitions contribute, best first. A partition gives its
+    best `top` chunks, chosen as `_select` chooses. Every ranked chunk is among those left,
+    so its document comes from `left`, without reading chunk rows."""
     value_of = {int(row[0]): split.of[row[1]] for row in kb.store.db.execute(
         "SELECT rowid, doc_id FROM documents WHERE doc_id IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(split.of)),))}
-    docs = left.docs[left.positions(fused.ids)]
+    ids, scores = _ranked(scored)
+    docs = left.docs[left.positions(ids)]
+    # Only then can a document's other chunks fill a partition.
+    refill = per_doc is not None and top > per_doc
     taken: dict[int, int] = {}
     filled: dict[object, int] = {}
-    kept: list[Ranked] = []
+    others: dict[object, list[int]] = {}
+    kept: list[int] = []
     for i, doc in enumerate(docs.tolist()):
-        if taken.get(doc, 0) >= per_doc:
-            continue
         value = value_of[doc]
         if filled.get(value, 0) >= top:
             continue
+        if taken.get(doc, 0) >= (per_doc or 1):
+            if refill and len(held := others.setdefault(value, [])) < top:
+                held.append(i)
+            continue
         taken[doc] = taken.get(doc, 0) + 1
         filled[value] = filled.get(value, 0) + 1
-        kept.append(fused.item(i))
-        if len(kept) >= need:
+        kept.append(i)
+        if len(kept) >= need and not refill:
             break
-    return kept
+    for value, held in others.items():
+        kept += held[:top - filled[value]]
+    return [(int(ids[i]), float(scores[i])) for i in sorted(kept)[:need]]
 
 
 # --- results -----------------------------------------------------------------------
 
 
-def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include: set[str],
-             snippet_chars: int, split: Partitioning | None,
+def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, parsed: ParsedQuery,
+             terms: list[_Term], include: set[str], snippet_chars: int, split: Partitioning | None,
              compact: bool) -> list[SearchHit | CompactHit]:
     if not window:
         return []
-    ids = [r for r, _s, _k in window]
+    ids = [rowid for rowid, _score in window]
     marks = ",".join("?" * len(ids))
     rows = {int(row["id"]): row for row in kb.store.db.execute(
         f"SELECT c.id, c.chunk_id, c.doc_id, c.prefix, c.heading_path, c.page, c.page_end, "
@@ -387,20 +477,22 @@ def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include:
         f"JOIN contents ct ON ct.content_hash = d.content_hash "
         f"AND ct.file_type = d.file_type WHERE c.id IN ({marks})", ids)}
     attributes = kb.attributes((row["source_id"], row["path"]) for row in rows.values())
-    terms = query_terms(query)
+    rarest_first = [term.text for term in sorted(terms, key=lambda term: term.ids.size)]
+    pieces = pieces_of(parsed.meaning)
     hits: list[SearchHit | CompactHit] = []
-    for position, (rowid, score, (keyword_rank, vector_rank)) in enumerate(window, offset + 1):
+    for position, (rowid, score) in enumerate(window, offset + 1):
         row = rows[rowid]
-        ranks = SideRanks(keyword=keyword_rank, vector=vector_rank)
         doc = attributes.get((row["source_id"], row["path"]))
         text = str(row["text"])
-        snippet, highlights = make_snippet(text, terms, snippet_chars)
+        findable = Findable(text)
+        snippet, highlights = make_snippet(text, [findable.term(t) for t in rarest_first],
+                                           [findable.piece(p) for p in pieces], snippet_chars)
         title = (doc.title if doc else None) or row["title"] or row["path"].rsplit("/", 1)[-1]
         partition = None if split is None else split.display(split.of[row["doc_id"]])
         headings = json.loads(row["heading_path"])
         if compact:
             hits.append(CompactHit(
-                rank=position, partition=partition, score=round(score, 6), ranks=ranks,
+                rank=position, partition=partition, score=score,
                 chunk_id=row["chunk_id"], doc_id=row["doc_id"], title=title,
                 page=row["page"], heading=headings[-1] if headings else None,
                 snippet=snippet, link=doc.link if doc else None))
@@ -408,7 +500,7 @@ def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include:
         prefix = str(row["prefix"] or "")
         hits.append(SearchHit(
             rank=position, chunk_id=row["chunk_id"], doc_id=row["doc_id"],
-            partition=partition, score=round(score, 6), ranks=ranks, title=title,
+            partition=partition, score=score, title=title,
             snippet=snippet, highlights=highlights if "highlights" in include else None,
             text=(f"{prefix}\n{text}" if prefix else text) if "text" in include else None,
             citation=KbCitation(source_id=row["source_id"], path=row["path"],
@@ -420,39 +512,44 @@ def _hydrate(kb: OpenKb, window: list[Ranked], offset: int, query: str, include:
     return hits
 
 
-def query_terms(query: str) -> list[str]:
-    """What to look for in a chunk to place the snippet and the highlights: each word of
-    the query, and each two-character piece of its Japanese runs, as typed and NFKC'd."""
-    terms: set[str] = set()
-    for form in {query, unicodedata.normalize("NFKC", query)}:
-        for word in re.findall(r'"([^"]+)"|(\S+)', form):
-            text = (word[0] or word[1]).strip('"').lower()
-            if len(text) >= 2:
-                terms.add(text)
-            for run in _CJK.findall(text):
-                terms.update(run[i:i + 2] for i in range(len(run) - 1))
-    return sorted(terms, key=len, reverse=True)
-
-
-def make_snippet(text: str, terms: Sequence[str], size: int) -> tuple[str, list[tuple[int, int]]]:
+def make_snippet(text: str, terms: Sequence[Sequence[Span]], pieces: Sequence[Sequence[Span]],
+                 size: int) -> tuple[str, list[Span]]:
+    """The `size` characters that show the most of the query, and the places to highlight in
+    them. `terms` are the places of its quoted terms, the rarest first: each outweighs all
+    that follow it. Then the window with the most different `pieces` of its meaning wins, then
+    the first one. It starts with a sentence if one starts shortly before."""
     flat = text.replace("\r", " ").replace("\n", " ")
-    lower = flat.lower()
-    found: list[tuple[int, int]] = []
-    for term in terms:
-        start = lower.find(term)
-        while start != -1:
-            found.append((start, start + len(term)))
-            start = lower.find(term, start + 1)
-    first = min((s for s, _e in found), default=0)
-    start = max(0, first - size // 3)
-    end = min(len(flat), start + size)
-    start = max(0, end - size)
-    lead = "…" if start > 0 else ""
-    snippet = lead + flat[start:end] + ("…" if end < len(flat) else "")
-    spans = sorted((s - start + len(lead), e - start + len(lead)) for s, e in found
-                   if s >= start and e <= end)
-    merged: list[tuple[int, int]] = []
-    for s, e in spans:
+    # A term's weight is more than that of all later terms and pieces together.
+    weights = [(len(pieces) + 1) << (len(terms) - i - 1) for i in range(len(terms))]
+    places = sorted((start, end, i, weight)
+                    for i, (spans, weight) in enumerate(
+                        zip([*terms, *pieces], [*weights, *[1] * len(pieces)], strict=True))
+                    for start, end in spans)
+    best, first, last = 0, 0, 0
+    inside: dict[int, int] = {}
+    total = 0
+    lo = 0
+    for start, end, i, weight in places:
+        while lo < len(places) and end - places[lo][0] > size and places[lo][0] < start:
+            _start, _end, gone, lost = places[lo]
+            lo += 1
+            inside[gone] -= 1
+            total -= lost if not inside[gone] else 0
+        total += weight if not inside.get(i) else 0
+        inside[i] = inside.get(i, 0) + 1
+        if total > best:
+            best, first, last = total, places[lo][0], end
+    begin = max(0, first - max(0, size - (last - first)) // 3)
+    for m in _SENTENCE_END.finditer(text, begin, first):
+        begin = m.end()  # the sentence of the first place
+    begin = max(0, min(begin, len(flat) - size))
+    end = min(len(flat), begin + size)
+    lead = "…" if begin > 0 else ""
+    snippet = lead + flat[begin:end] + ("…" if end < len(flat) else "")
+    shown = sorted((s - begin + len(lead), e - begin + len(lead))
+                   for spans in terms or pieces for s, e in spans if s >= begin and e <= end)
+    merged: list[Span] = []
+    for s, e in shown:
         if merged and s <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], e))
         else:

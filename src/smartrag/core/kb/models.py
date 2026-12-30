@@ -136,6 +136,8 @@ class KbUpdated(BaseModel):
     changed: list[str] = Field(description="The settings that changed; empty if none did.")
     title: str
     description: str
+    hidden_attributes: list[str] = Field(default_factory=list,
+                                         description="Attributes agents do not see.")
     notes: list[str] = Field(default_factory=list)
 
 
@@ -143,6 +145,9 @@ class KbRemoved(BaseModel):
     kb: str
     path: str
     index_deleted: bool
+    files_left: str | None = Field(None, description=(
+        "The directory of files that could not be deleted yet, normally none. The next "
+        "`kb new` or `kb remove` in the project tries again."))
 
 
 class SourceView(BaseModel):
@@ -204,6 +209,8 @@ class AttributesSync(BaseModel):
     rows: int = Field(default=0, description="Rows read and matched to a file.")
     keys: list[str] = Field(default_factory=list, description="The attribute names, as "
                                                                 "stored (escaped).")
+    added: list[str] = Field(default_factory=list, description="Names new to a source that "
+                             "already had attributes: agents see them unless the kb hides them.")
     has_schema: bool = False
     renamed: dict[str, str] = Field(default_factory=dict, description="Names that clash with "
                                     "Smart RAG's own fields, and what they became.")

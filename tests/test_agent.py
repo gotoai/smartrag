@@ -10,6 +10,7 @@ from smartrag.core.errors import (
     ChunkSuperseded,
     ConfigError,
     CursorExpired,
+    EmbedderUnavailable,
     InvalidRequest,
     NotFound,
 )
@@ -115,7 +116,7 @@ def test_describe_sources(agent_home):
     assert d.sources[0].modified_from and d.sources[0].modified_to
     filters = {f.name: f for f in d.filters}
     assert filters["source"].values == ["docs"] and filters["file_type"].values == ["md", "txt"]
-    assert set(filters) == {"source", "file_type", "modified_after", "modified_before"}
+    assert set(filters) == {"source", "document", "file_type", "modified_after", "modified_before"}
 
 
 def test_search_and_read_carry_the_full_path(agent_home, tmp_path):
@@ -123,7 +124,7 @@ def test_search_and_read_carry_the_full_path(agent_home, tmp_path):
     r = service.search("legal", "相続税の評価")
     top = r.results[0]
     assert top.title == "相続.docx" and top.citation.heading_path == ["相続税"]
-    assert top.file_type == "md" and top.indexed_at and r.search_mode == "hybrid"
+    assert top.file_type == "md" and top.indexed_at and r.ranked_by == "meaning"
     full = str(tmp_path / "docs" / "tax" / "相続.md")
     assert top.citation.file_path == full
     read = service.read("legal", top.chunk_id, scope="document")
@@ -137,15 +138,28 @@ def test_search_and_read_carry_the_full_path(agent_home, tmp_path):
 
 def test_a_kb_can_hide_paths(agent_home, tmp_path):
     config = agent_home.kb_dir("legal") / "config.yaml"
-    text = config.read_text(encoding="utf-8")
-    assert "show_paths: true" in text  # new kbs spell the setting out
-    config.write_text(text.replace("show_paths: true", "show_paths: false"), encoding="utf-8")
+    assert "hidden_attributes: []" in config.read_text(encoding="utf-8")  # spelled out
+    agent_home.set("legal", hide=["file_path"])
     service = _service(agent_home)
     r = service.search("legal", "相続税の評価")
     read = service.read("legal", r.results[0].chunk_id, scope="document")
     for model in (r, read):
         dumped = model.model_dump_json()
         assert "tax/" not in dumped and str(tmp_path) not in dumped and "Users" not in dumped
+
+
+def test_a_kb_can_hide_the_other_basic_attributes(agent_home):
+    agent_home.set("legal", hide=["file_type", "indexed_at"])
+    service = _service(agent_home)
+    top = service.search("legal", "相続税の評価").results[0]
+    read = service.read("legal", top.chunk_id)
+    assert top.file_type is None and top.indexed_at is None and read.indexed_at is None
+    assert top.citation.file_path and read.citation.file_path
+    described = service.describe_sources("legal")
+    assert described.documents == 3 and described.sources[0].file_types == {}
+    assert "file_type" not in {f.name for f in described.filters}
+    with pytest.raises(InvalidRequest, match="file_type is not a filter"):
+        service.search("legal", "賃金", file_type=["txt"])
 
 
 def _keys(value) -> set[str]:
@@ -180,21 +194,25 @@ def test_endpoint_down_degrades_with_a_fixed_sentence_and_fails_fast(agent_home)
     clock = Clock()
     down = CharEmbedder(fail=True)
     service = _service(agent_home, down, clock=clock)
-    first = service.search("legal", "賃金")
-    assert first.search_mode == "keyword"
+    first = service.search("legal", '"賃金" 支払いの期限')
+    assert first.ranked_by == "keyword" and "embedding service" in first.notice
     assert first.results and len(down.calls) == 1
-    assert service.search("legal", "相続税").search_mode == "keyword"
+    with pytest.raises(EmbedderUnavailable) as caught:
+        service.search("legal", "相続税")
+    error = agent_error(caught.value, "legal")
+    assert error.code == "embedder_unavailable" and "double quotes" in error.hint
     assert len(down.calls) == 1  # skipped during the cooldown, no wait
     clock.now += 61
-    service.search("legal", "電子申告")
+    with pytest.raises(EmbedderUnavailable):
+        service.search("legal", "電子申告")
     assert len(down.calls) == 2
 
 
-def test_a_missing_endpoint_falls_back_to_keyword_search(agent_home, monkeypatch):
+def test_without_an_endpoint_quoted_terms_are_found(agent_home, monkeypatch):
     monkeypatch.delenv(URL_ENV, raising=False)
     monkeypatch.delenv(KEY_ENV, raising=False)
-    r = AgentService(agent_home).search("legal", "賃金")
-    assert r.search_mode == "keyword" and r.results
+    r = AgentService(agent_home).search("legal", '"賃金"')
+    assert r.ranked_by == "keyword" and r.results and r.notice is None
 
 
 def test_the_embedder_is_built_once_per_kb(agent_home):

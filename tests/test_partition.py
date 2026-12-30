@@ -93,6 +93,16 @@ def test_top_and_per_document_limits(home):
     assert max(by_doc.values()) == 1 and Counter(h.partition for h in docs.results)["7203"] == 2
 
 
+def test_one_document_can_fill_a_partition(home):
+    """With `top` over `max_per_doc`, a partition of few documents still gives `top` hits."""
+    every = {v: n for v, n in Counter(
+        h.partition for h in _search(home, partition_by="sec_code", top=10).results).items()}
+    capped = _search(home, partition_by="sec_code", top=10, max_per_doc=1)
+    assert Counter(h.partition for h in capped.results) == every
+    assert [h.score for h in capped.results] == sorted((h.score for h in capped.results),
+                                                       reverse=True)
+
+
 def test_listed_values_are_the_partitions_and_empty_ones_are_named(home):
     r = _search(home, partition_by="sec_code",
                 filters=SearchFilter(attributes={"sec_code": ["7203", "6758", "0000"]}))
@@ -141,7 +151,7 @@ def test_compact_hits_by_default_with_partition_by(home):
     r = _search(home, partition_by="sec_code")
     assert r.compact and all(isinstance(h, CompactHit) for h in r.results)
     hit = r.results[0]
-    assert (hit.title, hit.heading, hit.link) == ("相続税", "相続税", "https://e.jp/a1")
+    assert (hit.title, hit.heading, hit.link) == ("相続", "相続", "https://e.jp/a2")
     assert len(hit.snippet) <= 122
     dumped = hit.model_dump()
     assert "attributes" not in dumped and "citation" not in dumped
@@ -186,7 +196,7 @@ def test_agents_get_compact_partitioned_hits_without_paths(home):
     text = r.model_dump_json()
     assert "file_path" not in text and str(home.root.parent) not in text
     full = _service(home).search("co", QUERY, partition_by="sec_code", compact=False)
-    assert full.results[0].citation.file_path  # show_paths is on for this kb
+    assert full.results[0].citation.file_path  # this kb hides nothing
 
 
 async def test_mcp_search_takes_partition_by(home):
@@ -211,15 +221,15 @@ def test_cli_partition_options(home):
     from smartrag.interfaces.cli.main import app
 
     runner = CliRunner()
-    base = ["run", "--home", str(home.root), "kb", "search", "--kb", "co", QUERY,
-            "--search-mode", "keyword", "--partition-by", "sec_code"]
+    base = ["run", "--home", str(home.root), "kb", "search", "--kb", "co",
+            '"相続税" OR "年休" OR "賃金"', "--partition-by", "sec_code"]
     text = runner.invoke(app, base)
     assert text.exit_code == 0, text.output
     assert "partitions by sec_code: 3, top 1 each · 1 documents without sec_code" in text.output
-    assert "1. [7203] 相続税" in text.output
+    assert "1. [9064] 賃金" in text.output and "3. [7203] 相続税" in text.output
     as_json = runner.invoke(app, [*base[:2], str(home.root), "--format", "json", *base[3:],
                                   "--top", "2", "--compact=false"])
     assert as_json.exit_code == 0, as_json.output
     data = json.loads(as_json.stdout)
-    assert not data["compact"] and data["results"][0]["citation"]["path"] == "a/1.md"
+    assert not data["compact"] and data["results"][0]["citation"]["path"] == "b/2.md"
     assert runner.invoke(app, [*base, "--compact"]).exit_code != 0  # always takes a value

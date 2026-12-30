@@ -10,7 +10,7 @@ One file, WAL mode, one writer (the sync, under the kb lock), any number of read
 | `folders` | per source, the folder tree, for a dialect that reports folders |
 | `contents` | each distinct extracted text once, keyed by the SHA-256 of the object's bytes and the file type, which decides the extractor (identical files share it) |
 | `chunks` | spans of a document's text, their heading path and location, and their vector |
-| `chunk_fts` | FTS5, contentless, over bigram-split text: BM25 for the keyword side |
+| `chunk_fts` | FTS5, contentless, over text split by `lexify`: finds and scores a query's exact terms |
 | `attribute_sets` | per source, the schema of its attributes (as applied: undeclared keys added as strings, clashing names escaped), their keys, row count and a digest |
 | `attribute_rows` | per source, each document's attributes, keyed by the NFC-normalised path; joined to documents when results are built |
 
@@ -49,10 +49,12 @@ from pydantic import BaseModel
 
 from smartrag.__about__ import __version__
 from smartrag.core.errors import VersionMismatch
-from smartrag.core.util.indexdb.keyword import lexify
+from smartrag.core.util.indexdb.keyword import BREAK, LEXIFY_VERSION, lexify
 
 VERSION_KEY = "package_version"
 """The `meta` key of the package version that built the index."""
+LEXIFY_KEY = "lexify_version"
+"""The `meta` key of how the keyword index splits text (`LEXIFY_VERSION`)."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -120,7 +122,7 @@ CREATE TABLE IF NOT EXISTS chunks (
 CREATE INDEX IF NOT EXISTS chunks_doc ON chunks (doc_id, ordinal);
 CREATE INDEX IF NOT EXISTS chunks_text_hash ON chunks (text_hash, vector_space);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
-    heading, body, path,
+    heading, body,
     content = '', contentless_delete = 1,
     tokenize = 'unicode61 remove_diacritics 2'
 );
@@ -204,7 +206,6 @@ class ChunkRow:
     embedding: Sequence[float] | None
     fts_heading: str
     fts_body: str
-    fts_path: str
 
 
 @dataclass
@@ -242,9 +243,15 @@ def _check_version(connection: sqlite3.Connection, path: Path) -> None:
     if not meta:
         return  # one that was stopped while it was created
     held = meta.get(VERSION_KEY)
-    if held is not None and _series(held) == _series(__version__):
-        return
     kb = path.parent.name
+    if held is not None and _series(held) == _series(__version__):
+        if meta.get(LEXIFY_KEY) == LEXIFY_VERSION:
+            return
+        raise VersionMismatch(
+            f"the keyword index of kb {kb!r} was made by an earlier build of smartrag that "
+            "splits text differently, so exact terms would not be found in it. Build a new "
+            f"one with `smartrag run kb reindex --kb {kb}`",
+            {"kb": kb, "index_version": held, "smartrag_version": __version__})
     built = f"smartrag {held}" if held is not None else "a smartrag older than 0.1.0"
     raise VersionMismatch(
         f"the index of kb {kb!r} was built by {built}, and this is smartrag {__version__}; an "
@@ -266,8 +273,8 @@ def version_mismatch(path: Path) -> VersionMismatch | None:
 
 def fts_texts(heading_path: Sequence[str], prefix: str, text: str) -> tuple[str, str]:
     """The heading and body of a chunk as the keyword index holds them."""
-    return (lexify(" ".join(heading_path)),
-            lexify(f"{prefix}\n{text}" if prefix else text))
+    return (f" {BREAK} ".join(lexify(heading) for heading in heading_path),
+            f"{lexify(prefix)} {BREAK} {lexify(text)}" if prefix else lexify(text))
 
 
 def pack_vector(vector: Sequence[float]) -> bytes:
@@ -314,6 +321,7 @@ class SqliteIndex:
             index = cls(connection, path)
             if index.meta(VERSION_KEY) is None:
                 index.set_meta(VERSION_KEY, __version__)
+                index.set_meta(LEXIFY_KEY, LEXIFY_VERSION)
                 connection.commit()
             if index.meta("index_id") is None:
                 # This index file's identity: a rebuilt index has another, so nothing
@@ -473,10 +481,8 @@ class SqliteIndex:
                      chunk.page, chunk.page_end, chunk.location, chunk.tokens,
                      chunk.text_hash, chunk.vector_space,
                      pack_vector(chunk.embedding) if chunk.embedding is not None else None))
-                self.db.execute("INSERT INTO chunk_fts (rowid, heading, body, path) "
-                                "VALUES (?, ?, ?, ?)",
-                                (cursor.lastrowid, chunk.fts_heading, chunk.fts_body,
-                                 chunk.fts_path))
+                self.db.execute("INSERT INTO chunk_fts (rowid, heading, body) VALUES (?, ?, ?)",
+                                (cursor.lastrowid, chunk.fts_heading, chunk.fts_body))
 
     def set_content_tag(self, doc_id: str, content_tag: str | None, size: int,
                         modified_ns: int) -> None:
@@ -485,25 +491,11 @@ class SqliteIndex:
             self.db.execute("UPDATE documents SET content_tag = ?, size = ?, modified_ns = ? "
                             "WHERE doc_id = ?", (content_tag, size, modified_ns, doc_id))
 
-    def move_document(self, doc_id: str, parent_key: str, name: str, path: str,
-                      fts_path: str) -> None:
-        """An object that was renamed or moved. Its chunks and vectors stay; only the path
-        in the keyword index is replaced, which takes writing those rows again whole."""
+    def move_document(self, doc_id: str, parent_key: str, name: str, path: str) -> None:
+        """An object that was renamed or moved: its chunks and vectors stay."""
         with self.db:
             self.db.execute("UPDATE documents SET parent_key = ?, name = ?, path = ? "
                             "WHERE doc_id = ?", (parent_key, name, path, doc_id))
-            rows = self.db.execute(
-                "SELECT c.id, c.prefix, c.heading_path, "
-                "substr(ct.text, c.start + 1, c.end - c.start) AS text "
-                "FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
-                "JOIN contents ct ON ct.content_hash = d.content_hash "
-                "AND ct.file_type = d.file_type WHERE c.doc_id = ?", (doc_id,)).fetchall()
-            for row in rows:
-                heading, body = fts_texts(json.loads(row["heading_path"]), row["prefix"],
-                                          row["text"])
-                self.db.execute("DELETE FROM chunk_fts WHERE rowid = ?", (row["id"],))
-                self.db.execute("INSERT INTO chunk_fts (rowid, heading, body, path) "
-                                "VALUES (?, ?, ?, ?)", (row["id"], heading, body, fts_path))
 
     def delete_documents(self, doc_ids: Iterable[str]) -> int:
         count = 0

@@ -5,32 +5,34 @@ from __future__ import annotations
 import pytest
 
 from smartrag.core.util.chunking import ChunkConfig, chunk_units, fit_opath
-from smartrag.core.util.extract.units import Unit, extract, heading_level
+from smartrag.core.util.extract.units import Unit, extract
 from smartrag.core.util.tokens import estimate_tokens
-
-# --- headings ----------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(("line", "level"), [
-    ("第3章 休暇", 1), ("第１２条 年次有給休暇", 3), ("第２　事案の概要", 2),
-    ("【対象】", 2), ("■ 申請方法", 3),
-    ("第12条 社員は年休を取得できる。", 0), ("普通の文", 0), ("x" * 61, 0),
-])
-def test_heading_level(line, level):
-    assert heading_level(line) == level
-
 
 # --- text, Markdown, HTML ----------------------------------------------------------
 
 
-def test_plain_text_paragraphs_and_japanese_headings(tmp_path):
+def test_plain_text_is_paragraphs_without_headings(tmp_path):
     path = tmp_path / "規則.txt"
     path.write_bytes("第3章 休暇\n\n第12条 年次有給休暇\n社員は、10日の\n年休を取得できる。\n\n対象は全拠点。\n"
                      .encode("cp932"))
+    extracted = extract(path)
+    assert [(u.kind, u.level, u.text) for u in extracted.units] == [
+        ("text", 0, "第3章 休暇"),
+        ("text", 0, "第12条 年次有給休暇\n社員は、10日の\n年休を取得できる。"),
+        ("text", 0, "対象は全拠点。")]
+    assert extracted.title is None
+
+
+@pytest.mark.parametrize("name", ["a.txt", "a.md", "a.rst", "a.adoc", "a.eml"])
+def test_the_wording_of_a_line_never_makes_it_a_heading(tmp_path, name):
+    lines = ["第3章 休暇", "第12条 年次有給休暇", "第２　事案の概要", "【対象】", "■ 申請方法"]
+    head = ('Subject: Note\nMIME-Version: 1.0\nContent-Type: text/plain; charset="utf-8"\n'
+            "Content-Transfer-Encoding: 8bit\n\n") if name.endswith(".eml") else ""
+    path = tmp_path / name
+    path.write_text(head + "\n\n".join(lines) + "\n", encoding="utf-8")
     units = extract(path).units
-    assert [(u.kind, u.level) for u in units] == [("heading", 1), ("heading", 3), ("text", 0),
-                                                  ("text", 0)]
-    assert units[2].text == "社員は、10日の\n年休を取得できる。"
+    assert [u.text for u in units if u.kind == "text"][-len(lines):] == lines
+    assert [u.text for u in units if u.kind == "heading"] == (["Note"] if head else [])
 
 
 def test_markdown_headings_and_fences(tmp_path):
@@ -113,6 +115,11 @@ def test_pdf_pages_and_repeated_headers(tmp_path):
     assert sum(1 for _p, t in texts if t.startswith("- ")) == 1
     assert (3, "Charlie reasoning.") in texts
     assert any("repeated" in w for w in extracted.warnings)
+
+
+def test_pdf_lines_are_never_headings(tmp_path):
+    extracted = extract(_pdf(tmp_path / "a.pdf", [["Chapter 1", "1. Scope", "It applies."]]))
+    assert {(u.kind, u.level) for u in extracted.units} == {("text", 0)}
 
 
 def test_pdf_text_inside_a_form_is_read(tmp_path):
@@ -334,11 +341,10 @@ def test_pdf_joins_wrapped_lines_but_not_items_or_sentences():
     from smartrag.core.util.extract.pdf import _join_wrapped_lines
 
     units = [Unit("first part of a sentence that the", page=1), Unit("printer wrapped.", page=1),
-             Unit("(1) an item", page=1), Unit("next line", page=2),
-             Unit("Heading", "heading", level=2, page=2), Unit("after heading", page=2)]
+             Unit("(1) an item", page=1), Unit("next line", page=2)]
     texts = [u.text for u in _join_wrapped_lines(units)]
     assert texts == ["first part of a sentence that the printer wrapped.", "(1) an item",
-                     "next line", "Heading", "after heading"]
+                     "next line"]
     japanese = _join_wrapped_lines([Unit("電子申告に当た", page=1), Unit("ってはシステム面で", page=1),
                                     Unit("（２）次の項目", page=1)])
     assert [u.text for u in japanese] == ["電子申告に当たってはシステム面で", "（２）次の項目"]

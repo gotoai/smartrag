@@ -3,12 +3,10 @@
 Plain text and the lightweight markups split into paragraphs at blank lines. Each markup's
 own headings become headings: Markdown `#`; AsciiDoc `=` (and `#`); reStructuredText
 titles underlined, or over- and underlined, with one punctuation character, levelled in
-the order their styles first appear, as docutils does. Japanese-style heading lines
-(`第3章`, `第12条`, `【…】`, `■…`) are headings too, except in Markdown: there they are
-only a writer's habit, and a fixed level for them would cut across the `#` outline.
-Fenced code (Markdown ```` ``` ````
-and `~~~`, AsciiDoc `----` and `....`) stays one unit, never parsed for headings. Source
-code, logs and any other text file without an extractor of its own read as plain text.
+the order their styles first appear, as docutils does. Plain text has no headings.
+Fenced code (Markdown ```` ``` ```` and `~~~`, AsciiDoc `----` and `....`) stays one unit,
+never parsed for headings. Source code, logs and any other text file without an extractor
+of its own read as plain text.
 
 Markdown pipe tables (GitHub style: a header line, a `|---|` delimiter line, then rows)
 become tables, as HTML ones do: the header row is repeated on every chunk of the table,
@@ -35,7 +33,7 @@ from pathlib import Path
 
 from smartrag.core.util.extract.encoding import decode_bytes
 from smartrag.core.util.extract.tabular import tsv_line
-from smartrag.core.util.extract.units import Extracted, Markup, Unit, UnitKind, heading_level
+from smartrag.core.util.extract.units import Extracted, Markup, Unit, UnitKind
 
 _MD_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _ADOC_HEADING = re.compile(r"^(={1,6})\s+(.+?)\s*$")
@@ -152,13 +150,11 @@ def _heading(line: str, markup: Markup, rst_level: int) -> tuple[str, int]:
         match = _MD_HEADING.match(line)
         if match:
             return match.group(2), len(match.group(1))
-    if markup == "markdown":
-        return line.strip(), 0
     if markup == "asciidoc":
         match = _ADOC_HEADING.match(line)
         if match:
             return match.group(2), len(match.group(1))
-    return line.strip(), heading_level(line)
+    return line.strip(), 0
 
 
 def _rst_sections(lines: list[str]) -> tuple[dict[int, int], set[int]]:

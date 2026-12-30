@@ -24,14 +24,25 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shutil
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
-from smartrag.core.errors import ConfigError, Conflict, InvalidRequest, NotFound, VersionMismatch
+from smartrag.core.errors import (
+    ConfigError,
+    Conflict,
+    InvalidRequest,
+    KbLocked,
+    NotFound,
+    SmartRAGError,
+    VersionMismatch,
+)
+from smartrag.core.kb.attributes import BASIC
 from smartrag.core.kb.config import (
     CONFIG_FILE,
     DEFAULT_MODEL,
@@ -81,6 +92,13 @@ INDEX_FILE = "index.db"
 REINDEX_FILE = f"{INDEX_FILE}.reindex"
 """The new index while `kb reindex` builds it. A run that ends removes it."""
 LOCAL_SUBDIRS = ("cache", "runs")
+
+_REMOVED = ".removed-"
+"""How the directory of a removed kb is named until its files are deleted. No kb id starts
+with a dot."""
+
+_IN_USE_WAIT_SECONDS = 3.0
+"""How long `kb remove` waits for open files to be closed, which only Windows needs."""
 
 
 def resolve_home(explicit: str | Path | None = None) -> Path:
@@ -198,6 +216,7 @@ class Home:
         if created_root:
             os.chmod(self.root, 0o700)
         self.project_dir.mkdir(mode=0o700, exist_ok=True)
+        self._delete_removed()
         try:
             kb_dir.mkdir(mode=0o700)
         except FileExistsError as exc:
@@ -320,14 +339,22 @@ class Home:
     # --- kb set --------------------------------------------------------------------
 
     def set(self, kb_id: str, *, title: str | None = None,
-            description: str | None = None) -> KbUpdated:
-        """Change the settings people write: the title and the description. Edits
-        config.yaml in place, under the kb lock."""
-        if title is None and description is None:
-            raise InvalidRequest("nothing to set: give --title or --description")
+            description: str | None = None, hide: Sequence[str] = (),
+            show: Sequence[str] = ()) -> KbUpdated:
+        """Change the settings people write: the title, the description, and which
+        attributes agents see (`hide` and `show` name attributes; the others stay as they
+        are). Edits config.yaml in place, under the kb lock."""
+        if title is None and description is None and not hide and not show:
+            raise InvalidRequest("nothing to set: give --title, --description, "
+                                 "--hide-attribute or --show-attribute")
+        if both := [name for name in hide if name in show]:
+            raise InvalidRequest(f"both hidden and shown: {', '.join(both)}")
         new_title = _checked_title(title) if title is not None else None
         text = _checked_description(description) if description is not None else None
-        self.document(kb_id)  # NotFound before taking a lock in a folder that is not a kb
+        # NotFound before taking a lock in a folder that is not a kb
+        if self.document(kb_id).model.kind != "local" and (hide or show):
+            raise InvalidRequest(f"kb {kb_id!r} is remote: its server decides which attributes "
+                                 "agents see", {"kb": kb_id})
         changed: list[str] = []
         with kb_lock(self.kb_dir(kb_id), "kb set"):
             document = self.document(kb_id)
@@ -337,16 +364,45 @@ class Home:
             if text is not None and document.model.description != text:
                 document.set_description(text)
                 changed.append("description")
+            hidden = document.model.agent.hidden_attributes
+            wanted = [name for name in dict.fromkeys([*hidden, *hide]) if name not in show]
+            if wanted != hidden:
+                try:
+                    document.set_hidden_attributes(wanted)
+                except ConfigError as exc:
+                    raise InvalidRequest(exc.message, exc.details) from exc
+                changed.append("hidden_attributes")
             if changed:
                 document.save()
         notes = []
+        if unknown := [n for n in hide if n not in BASIC and n not in self._attributes(kb_id)]:
+            notes.append(f"Not in the index now: {', '.join(unknown)}. Hidden if a sync "
+                         "brings it.")
         if text is not None and not text:
             notes.append("With no description, agents do not see this kb.")
         elif changed:
             notes.append("A running `smartrag mcp` lists the change at once, and puts it in "
                          "its instructions when it restarts.")
         return KbUpdated(kb=kb_id, changed=changed, title=document.model.title,
-                         description=document.model.description, notes=notes)
+                         description=document.model.description,
+                         hidden_attributes=document.model.agent.hidden_attributes, notes=notes)
+
+    def _attributes(self, kb_id: str) -> frozenset[str]:
+        """The attributes the last sync applied, by their stored names."""
+        from smartrag.core.util.indexdb import SqliteIndex
+
+        path = self.kb_dir(kb_id) / INDEX_FILE
+        if not path.is_file():
+            return frozenset()
+        try:
+            store = SqliteIndex.open(path, readonly=True)
+        except SmartRAGError:
+            return frozenset()
+        try:
+            return frozenset(key for applied in store.attribute_sets().values()
+                             for key in applied.keys)
+        finally:
+            store.close()
 
     def set_embedding(self, kb_id: str, *, provider_id: str | None = None,
                       model_profile_id: str | None = None,
@@ -409,7 +465,11 @@ class Home:
 
     def remove(self, kb_id: str) -> KbRemoved:
         """Delete the kb's directory: config, index, cache and reports. A kb whose config
-        cannot be read is removed too. The files of its sources are never touched."""
+        cannot be read is removed too. The files of its sources are never touched.
+
+        The directory is renamed first, so the kb is either all there or gone, and its id
+        free. Files that cannot be deleted then are left to the next `kb new` or
+        `kb remove`."""
         kb_dir = self.kb_dir(kb_id)
         if kb_dir.is_symlink():
             raise InvalidRequest(f"{kb_dir} is a symbolic link; remove it by hand")
@@ -417,8 +477,32 @@ class Home:
             raise self.no_such_kb(kb_id)
         with kb_lock(kb_dir, "kb remove"):
             index_existed = (kb_dir / INDEX_FILE).is_file()
-            shutil.rmtree(kb_dir)
-        return KbRemoved(kb=kb_id, path=str(kb_dir), index_deleted=index_existed)
+            removed = self.project_dir / f"{_REMOVED}{kb_id}-{secrets.token_hex(4)}"
+            _rename_when_unused(kb_dir, removed)
+        self._delete_removed()
+        return KbRemoved(kb=kb_id, path=str(kb_dir), index_deleted=index_existed,
+                         files_left=str(removed) if removed.exists() else None)
+
+    def _delete_removed(self) -> None:
+        """Delete the files of removed kbs, those an earlier `kb remove` left included."""
+        for removed in self.project_dir.glob(f"{_REMOVED}*"):
+            shutil.rmtree(removed, ignore_errors=True)
+
+
+def _rename_when_unused(kb_dir: Path, target: Path) -> None:
+    """Windows renames no directory in which a file is open, as in one being searched."""
+    deadline = time.monotonic() + _IN_USE_WAIT_SECONDS
+    while True:
+        try:
+            kb_dir.rename(target)
+            return
+        except PermissionError as exc:
+            if time.monotonic() >= deadline:
+                raise KbLocked(
+                    f"kb {kb_dir.name!r} was not deleted, and nothing in it has changed: "
+                    f"{exc.strerror}. If one of its files is open, for example in a search, "
+                    "try again in a moment", {"kb": kb_dir.name}) from exc
+        time.sleep(0.1)
 
 
 def _custom_by_hand(current: EmbeddingConfig, model_profile_id: str,

@@ -235,6 +235,12 @@ def kb_set(
                                     help="What the kb contains, and what it does not; at most "
                                          "300 characters. Agents choose a kb by it, and do not "
                                          "see a kb without one."),
+    hide_attribute: list[str] = typer.Option(
+        None, "--hide-attribute", metavar="NAME",
+        help="Do not show agents this attribute, nor let them filter on it: file_path, "
+             "file_type, indexed_at, link, or any other that `kb describe` lists; repeatable."),
+    show_attribute: list[str] = typer.Option(None, "--show-attribute", metavar="NAME",
+                                             help="Show agents this attribute again; repeatable."),
     provider: str = typer.Option(None, "--provider",
                                  help="Another embedding provider; only before the first sync."),
     model: str = typer.Option(None, "--model",
@@ -265,7 +271,7 @@ def kb_set(
                                   max=CHUNK_TOKENS_HIGH,
                                   help="Smallest chunk, not greater than the target."),
 ) -> None:
-    """Change a kb's title or description, or its provider, model and chunk sizes until its
+    """Change a kb's title, description or hidden attributes, or its provider, model and chunk sizes until its
     first sync, in config.yaml, keeping your comments and formatting. An option left out
     keeps its value; with another provider, the endpoint options start from that provider's
     defaults."""
@@ -275,21 +281,26 @@ def kb_set(
     chunk = _chunk(chunk_target, chunk_max, chunk_min)
     embedding = (provider is not None or model is not None or endpoint is not None
                  or chunk is not None)
-    if title is None and description is None and not embedding:
-        raise typer.BadParameter("nothing to set: give --title, --description, or --provider, "
+    basics = (title is not None or description is not None or bool(hide_attribute)
+              or bool(show_attribute))
+    if not basics and not embedding:
+        raise typer.BadParameter("nothing to set: give --title, --description, "
+                                 "--hide-attribute, --show-attribute, or --provider, "
                                  "--model, the endpoint options and the chunk sizes",
                                  param_hint="--description")
 
     def apply() -> KbUpdated:
         results = []
-        if title is not None or description is not None:
-            results.append(state.home.set(kb, title=title, description=description))
+        if basics:
+            results.append(state.home.set(kb, title=title, description=description,
+                                          hide=hide_attribute or (), show=show_attribute or ()))
         if embedding:
             results.append(state.home.set_embedding(kb, provider_id=provider,
                                                     model_profile_id=model, endpoint=endpoint,
                                                     chunk=chunk))
         return KbUpdated(kb=kb, changed=[c for r in results for c in r.changed],
                          title=results[-1].title, description=results[-1].description,
+                         hidden_attributes=state.home.load(kb).agent.hidden_attributes,
                          notes=[n for r in results for n in r.notes])
 
     invoke(state, apply, _render_kb_updated)
@@ -465,12 +476,6 @@ def _sync_exit_code(report: SyncReport) -> int:
     return 0
 
 
-class SearchModeOption(str, Enum):
-    hybrid = "hybrid"
-    keyword = "keyword"
-    vector = "vector"
-
-
 class GroupByOption(str, Enum):
     chunk = "chunk"
     document = "document"
@@ -494,26 +499,28 @@ _DATE_FORMATS = ["%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"]
 @kb_app.command("search")
 def kb_search(
     ctx: typer.Context,
-    query: str = typer.Argument(..., help="Natural language; a part in double quotes is an "
-                                          "exact phrase on the keyword side."),
+    query: str = typer.Argument(..., help="What to look for. \"In double quotes\": an exact "
+                                          "term every result contains; AND, OR and ( ) "
+                                          "combine such terms. Without quotes: a meaning, "
+                                          "which ranks the results."),
     kb: str = typer.Option(..., "--kb", help="The kb's id."),
     limit: int = typer.Option(10, "-k", "--limit", min=1, max=100,
                               help="Results per page: up to 50, or 100 compact."),
     page: int = typer.Option(None, "--page", min=1, help="Page number (for people)."),
     cursor: str = typer.Option(None, "--cursor",
                                help="The next_cursor of a previous JSON result (for programs)."),
-    search_mode: SearchModeOption = typer.Option(
-        SearchModeOption.hybrid, "--search-mode",
-        help="hybrid (keyword and vector), keyword or vector."),
     group_by: GroupByOption = typer.Option(GroupByOption.chunk, "--group-by",
                                            help="chunk: passages; document: one per file."),
     max_per_doc: int = typer.Option(3, "--max-per-doc", min=1, max=50,
-                                    help="At most this many chunks from one document."),
+                                    help="This many chunks of each document come first, its "
+                                         "others after those of all documents."),
     source: list[str] = typer.Option(None, "--source", help="Only this source. Repeatable."),
     file_type: list[str] = typer.Option(None, "--type",
                                         help="Only this file type, e.g. pdf. Repeatable."),
     path: str = typer.Option(None, "--path", help="Only files whose path inside their source starts with "
                                                         "this; end it with / for a folder."),
+    document: str = typer.Option(None, "--document",
+                                 help="Only documents whose file name or title contains this."),
     modified_after: datetime = typer.Option(None, "--modified-after", formats=_DATE_FORMATS,
                                             help="Files modified on or after this date."),
     modified_before: datetime = typer.Option(None, "--modified-before", formats=_DATE_FORMATS,
@@ -544,12 +551,13 @@ def kb_search(
 
     def run() -> KbSearchResponse:
         filters = SearchFilter(source=source or [], file_type=file_type or [],
-                               path_prefix=path, modified_after=modified_after,
+                               path_prefix=path, document=document,
+                               modified_after=modified_after,
                                modified_before=modified_before,
                                attributes=attr_options(state.home, kb, attr or []))
         return search_kb(
             state.home, kb, query, limit=limit, page=page, cursor=cursor,
-            search_mode=search_mode.value, group_by=group_by.value, max_per_doc=max_per_doc,
+            group_by=group_by.value, max_per_doc=max_per_doc,
             filters=filters,
             include=[i.value for i in include or []], snippet_chars=snippet_chars,
             partition_by=partition_by, top=top,
@@ -801,6 +809,8 @@ def _render_kb_updated(result: KbUpdated) -> str:
             else f"kb {result.kb!r} already has these settings; nothing changed")
     text = head + f"\n\ntitle\n  {result.title}\n\ndescription\n" + ("\n".join(
         f"  {line}" for line in result.description.splitlines()) or "  (none)")
+    if result.hidden_attributes:
+        text += "\n\nhidden from agents\n  " + ", ".join(result.hidden_attributes)
     return text + ("\n\n" + "\n".join(result.notes) if result.notes else "")
 
 
@@ -860,6 +870,8 @@ def _render_kb_described(result: Any) -> str:
     description = s.description.strip()
     lines += ["", "description"] + ([f"  {line}" for line in description.splitlines()]
                                     if description else ["  (none)"])
+    if result.hidden_attributes:
+        lines += ["", "hidden from agents", f"  {', '.join(result.hidden_attributes)}"]
     for source in result.sources:
         lines += ["", f"source {source.source}",
                   f"  location    {location_text(source.location)} ({source.dialect})"]
@@ -868,6 +880,9 @@ def _render_kb_described(result: Any) -> str:
                  if source.modified_from else "")
         lines.append(f"  documents   {source.documents:,}" + (f": {types}" if types else "")
                      + dates)
+        if source.not_searchable:
+            lines.append("  not found   " + ", ".join(
+                f"{n:,} {why}" for why, n in source.not_searchable.items()))
         a = source.attributes
         if a is None:
             lines.append("  attributes  none (no attributes folder at the last sync)")
@@ -877,6 +892,11 @@ def _render_kb_described(result: Any) -> str:
         for key in a.keys:
             kind = key.format or key.type or ""
             lines.append(f"    {key.name:<{width}}  {kind:<9}  {key.description or ''}".rstrip())
+            facts = [f"{key.first} to {key.last}"] if key.first is not None else []
+            if key.documents < source.documents:
+                facts.append(f"{source.documents - key.documents:,} documents without it")
+            if facts:
+                lines.append(f"    {'':<{width}}  {'':<9}  {'; '.join(facts)}")
             values = key.values if key.values is not None else key.enum
             if values and len(values) <= _LISTED_VALUES:
                 lines.append(f"    {'':<{width}}  {'':<9}  values: "
@@ -906,6 +926,9 @@ def _render_kb_removed(result: KbRemoved) -> str:
     if result.index_deleted:
         parts.append("Removed its index.")
     parts.append("The files of its sources were not touched.")
+    if result.files_left:
+        parts.append(f"Some of the kb's own files could not be deleted yet: {result.files_left}. "
+                     "The next `kb new` or `kb remove` tries again.")
     return " ".join(parts)
 
 
@@ -988,6 +1011,9 @@ def _attributes_lines(r: SyncReport) -> list[str]:
         lines.append(f"attributes {a.source}: {text}")
         lines += [f"           renamed {old} to {new}: Smart RAG uses the name"
                   for old, new in a.renamed.items()]
+        if a.added:
+            lines.append(f"           new: {', '.join(a.added)} (agents see new attributes "
+                         "unless you hide them: kb set --hide-attribute)")
         lines += [f"           {warning}" for warning in a.warnings]
     return lines
 
@@ -1002,8 +1028,11 @@ def _render_search(r: KbSearchResponse) -> str:
     lines: list[str] = []
     if r.fallback_reason:
         lines.append(f"note: {r.fallback_reason}")
+    if r.matched:
+        lines.append(f"{r.condition or 'filters'}: {r.matched.chunks} chunks in "
+                     f"{r.matched.documents} documents")
     if not r.results:
-        lines.append(f"No results for {r.query!r} ({r.search_mode}, {r.took_ms} ms).")
+        lines.append(f"No results for {r.query!r} ({r.took_ms} ms).")
         return "\n".join(lines)
     if r.partitions:
         p = r.partitions
@@ -1013,21 +1042,19 @@ def _render_search(r: KbSearchResponse) -> str:
         if p.empty:
             lines.append(f"no documents for: {', '.join(str(v) for v in p.empty)}")
     for hit in r.results:
-        sides = " · ".join(f"{side} {rank}" for side, rank in
-                           (("keyword", hit.ranks.keyword), ("vector", hit.ranks.vector))
-                           if rank is not None)
+        score = f"    [{hit.score:.3f}]"
         lead = f"{hit.rank}. " + (f"[{hit.partition}] " if hit.partition is not None else "")
         if isinstance(hit, CompactHit):
             where = "  ".join(part for part in (_pages(hit.page, None), hit.heading or "")
                               if part)
-            lines.append(f"{lead}{hit.title}  {where}".rstrip() + f"    [{sides}]")
+            lines.append(f"{lead}{hit.title}  {where}".rstrip() + score)
             lines.append(f"   {hit.snippet}")
             lines.append(f"   chunk {hit.chunk_id}" + (f" · {hit.link}" if hit.link else ""))
             continue
         c = hit.citation
         where = "  ".join(part for part in (
             _pages(c.page, c.page_end), c.location or "", " > ".join(c.heading_path)) if part)
-        lines.append(f"{lead}{hit.title}  {where}".rstrip() + f"    [{sides}]")
+        lines.append(f"{lead}{hit.title}  {where}".rstrip() + score)
         lines.append(f"   {hit.snippet}")
         lines.append(f"   {c.source_id}/{c.path} · chunk {hit.chunk_id}")
         if c.link:
@@ -1037,7 +1064,7 @@ def _render_search(r: KbSearchResponse) -> str:
         if hit.text:
             lines.append("   " + hit.text.replace("\n", "\n   "))
     more = f" · more: --page {r.page + 1}" if r.next_cursor else ""
-    lines.append(f"page {r.page} · {len(r.results)} results · {r.search_mode} · {r.took_ms} ms{more}")
+    lines.append(f"page {r.page} · {len(r.results)} results · by {r.ranked_by} · {r.took_ms} ms{more}")
     return "\n".join(lines)
 
 
@@ -1065,7 +1092,8 @@ def _render_read(r: KbReadResponse) -> str:
     if r.truncated:
         lines.append("(a chunk longer than --max-chars was cut)")
     more = f" · more: --page {r.page + 1}" if r.next_cursor else ""
-    lines.append(f"page {r.page}{more}")
+    here = _pages(c.page, c.page_end)
+    lines.append(f"part {r.page} of {r.pages}" + (f" ({here})" if here else "") + more)
     return "\n".join(lines)
 
 

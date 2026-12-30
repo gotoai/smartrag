@@ -112,7 +112,8 @@ def test_kb_set_description(run):
     run("kb", "new", "--kb", "courtskb")
     updated = _json(run("kb", "set", "--kb=courtskb", "--description=裁判例のナレッジベース"))
     assert updated == {"kb": "courtskb", "changed": ["description"], "title": "courtskb",
-                       "description": "裁判例のナレッジベース", "notes": updated["notes"]}
+                       "description": "裁判例のナレッジベース", "hidden_attributes": [],
+                       "notes": updated["notes"]}
     assert _json(run("kb", "status", "--kb", "courtskb"))["description"] == "裁判例のナレッジベース"
     text = run("kb", "set", "--kb", "courtskb", "--description", "裁判例のナレッジベース", fmt="text")
     assert text.exit_code == 0 and "nothing changed" in text.stdout

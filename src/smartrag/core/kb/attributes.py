@@ -17,8 +17,9 @@ holds two files:
   else in it is ignored, so a schema written for other tools still works. A key the schema
   does not declare, or every key when there is no schema, is read as a string.
 
-**Every attribute reaches agents.** The publisher decides what is disclosed by what it
-writes in `attributes.jsonl`.
+**Agents see every attribute the kb does not hide.** These are a document's *extended*
+attributes; its *basic* ones (`BASIC`) are what Smart RAG knows about it by itself. The kb's
+`agent.hidden_attributes` names those of either group that agents do not see.
 
 `sync` and `reindex` read the folder on every run, before any document, and replace the
 source's attributes when they changed. Names that Smart RAG uses for its own result fields
@@ -54,6 +55,7 @@ from smartrag.core.util.storage import Connection, ObjectEntry, SourceUnavailabl
 
 if TYPE_CHECKING:
     from smartrag.core.util.indexdb import SqliteIndex
+    from smartrag.core.util.indexdb.store import AttributeSet
 
 FOLDER_NAME = ".attributes"
 ROWS_FILE = "attributes.jsonl"
@@ -69,6 +71,16 @@ CLASHING = frozenset({
     "text", "citation", "attributes", "source", "modified_after", "modified_before",
 })
 """Smart RAG's own result and filter fields: an attribute of the same name is escaped."""
+
+BASIC = ("file_path", "file_type", "indexed_at")
+"""What Smart RAG itself knows about a document and a kb may hide from agents."""
+ALWAYS_SHOWN = (CLASHING - set(BASIC)) | {"title", "path"}
+"""Names that cannot be hidden: what agents read on and cite with, and names that are no
+attribute at all."""
+
+ADDED_AT = "added_at"
+"""In a stored schema entry: when a sync added the attribute to a source that already had
+attributes. Smart RAG's own mark, not part of the publisher's schema."""
 
 TYPES = ("string", "number", "integer", "boolean")
 FORMATS = ("date", "date-time", "uri")
@@ -179,9 +191,10 @@ def _bytes(connection: Connection, entry: ObjectEntry) -> bytes:
         return content.read()
 
 
-def load_folder(connection: Connection) -> Folder | None:
-    """Read a source's attributes folder; None when it has none. Raises `StorageError`
-    when the storage does not give it, `Unreadable` when it has no `attributes.jsonl`."""
+def find_files(connection: Connection) -> dict[str, ObjectEntry] | None:
+    """The files of a source's attributes folder, by name; None when it has no such folder.
+    Raises `StorageError` when the storage does not give them, `Unreadable` when there is
+    no `attributes.jsonl`."""
     if connection.root_kind != "folder":
         return None
     place = _find(connection, connection.root_key, "folder", (FOLDER_NAME,)).get(FOLDER_NAME)
@@ -190,6 +203,17 @@ def load_folder(connection: Connection) -> Folder | None:
     files = _find(connection, place.key, "file", (ROWS_FILE, SCHEMA_FILE))
     if ROWS_FILE not in files:
         raise Unreadable(f"{ROWS_FILE} does not exist")
+    return files
+
+
+def load_folder(connection: Connection,
+                files: dict[str, ObjectEntry] | None = None) -> Folder | None:
+    """Read a source's attributes folder, or the `files` found in it; None when it has none.
+    Raises as `find_files` does."""
+    if files is None:
+        files = find_files(connection)
+    if files is None:
+        return None
     folder = Folder(_bytes(connection, files[ROWS_FILE]))
     if SCHEMA_FILE in files:
         try:
@@ -472,11 +496,25 @@ def sync_attributes(store: SqliteIndex | None, source_id: str, place: str,
         report.status = "unchanged"
         return report
     report.status = "applied"
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if previous is not None:
+        report.added = [key for key in read.keys if key not in previous.keys]
+    schema = _with_dates(read.schema, previous, report.added, now)
     if store is not None and not dry_run:
         store.replace_attributes(
             source_id,
             [(path, json.dumps(attributes, ensure_ascii=False))
              for path, attributes in sorted(read.rows.items())],
-            json.dumps(read.schema, ensure_ascii=False), read.keys, digest,
-            datetime.now(timezone.utc).isoformat(timespec="seconds"))
+            json.dumps(schema, ensure_ascii=False), read.keys, digest, now)
     return report
+
+
+def _with_dates(schema: dict[str, Any], previous: AttributeSet | None, added: list[str],
+                now: str) -> dict[str, Any]:
+    """The schema with `ADDED_AT` on the keys this sync added, and as it was on the others."""
+    before = previous.schema.get("properties", {}) if previous is not None else {}
+    properties = {}
+    for name, spec in schema["properties"].items():
+        since = now if name in added else before.get(name, {}).get(ADDED_AT)
+        properties[name] = {**spec, ADDED_AT: since} if since else spec
+    return {**schema, "properties": properties}
