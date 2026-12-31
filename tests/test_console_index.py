@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
@@ -18,6 +21,7 @@ from smartrag.interfaces.console.app import _duration, _job_view, _jst, _run_row
 from smartrag.interfaces.console.jobs import Job
 from tests.own_endpoint import KEY_ENV, URL_ENV, own_endpoint
 from tests.test_parallel_embedding import _Endpoint
+from tests.test_serve import _opener, _start
 
 TOKEN = "t" * 40
 BASE = "http://127.0.0.1:8610"
@@ -391,6 +395,35 @@ def test_stopping_serve_stops_its_tasks(home, endpoint, monkeypatch):
     app.state.jobs.shutdown()
     assert time.monotonic() - started < 10 and not process.is_alive()
     assert list_runs(home, "legal").runs[0].state == "interrupted"
+
+
+@pytest.mark.parametrize("parallelism", ["1", "4"])
+def test_a_task_runs_while_serve_waits_for_its_parent(home, endpoint, parallelism):
+    """The parent app holds stdin open for as long as it runs. On Windows, a child process
+    given that same stdin blocks at startup, so this proves the most there."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("SMARTRAG_") or k in (URL_ENV, KEY_ENV)}
+    env["SMARTRAG_EMBEDDING_PARALLELISM"] = parallelism
+    proc, url, _lines = _start(["--home", str(home.root), "--console-port", "0",
+                                "--exit-with-parent=true"], env, stdin=subprocess.PIPE)
+    try:
+        opener = _opener()
+        opener.open(url, timeout=10).read()
+        base = url.partition("/?")[0]
+        opener.open(urllib.request.Request(f"{base}/projects/0/kbs/legal/index/build",
+                                           data=b"", headers={"Origin": base}), timeout=10).read()
+        deadline = time.monotonic() + 60
+        while not list_runs(home, "legal").runs and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert [run.state for run in list_runs(home, "legal").runs] == ["succeeded"]
+        assert proc.poll() is None
+        proc.stdin.close()
+        assert proc.wait(timeout=20) == 0
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
 
 
 def test_a_task_is_interrupted_once():
