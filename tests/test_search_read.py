@@ -269,6 +269,9 @@ def test_read_errors(home, tmp_path):
     with pytest.raises(ChunkSuperseded) as raised:
         read_chunk(home, "legal", anchor)
     assert raised.value.details["doc_id"] == anchor.split(":")[0]
+    # An id that never existed is answered alike: nothing says why it is not there.
+    with pytest.raises(ChunkSuperseded, match="^the chunk doesn't exist$"):
+        read_chunk(home, "legal", anchor.split(":")[0] + ":0123456789abcdef")
 
 
 # --- CLI ---------------------------------------------------------------------------

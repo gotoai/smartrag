@@ -6,9 +6,9 @@ boundaries by `max_chars`; a single chunk longer than that is cut and marked `tr
 The citation is that of the chunks returned, not of the chunk asked for, which may stand in
 another part.
 
-A chunk id that no longer exists while its document still does means the document was
-re-synced and that passage changed: `chunk_superseded`, naming the document, so the
-caller can search again rather than give up.
+A chunk id that does not exist while its document does is answered with
+`chunk_superseded`, naming the document, so the caller can search again rather than give
+up. The passage may have changed in a sync, or the id may be wrong.
 """
 
 from __future__ import annotations
@@ -51,9 +51,7 @@ def read_chunk(home: Home, kb_id: str, chunk_id: str, *, scope: ReadScope = "chu
             doc_id = chunk_id.split(":", 1)[0]
             if kb.store.db.execute("SELECT 1 FROM documents WHERE doc_id = ? AND status = 'ok'",
                                    (doc_id,)).fetchone():
-                raise ChunkSuperseded(
-                    "this chunk no longer exists: its document was re-synced and the passage "
-                    "changed; search again", {"doc_id": doc_id})
+                raise ChunkSuperseded("the chunk doesn't exist", {"doc_id": doc_id})
             raise NotFound(f"kb {kb_id!r} has no chunk {chunk_id!r}", {"chunk_id": chunk_id})
         chunks = kb.store.db.execute(select + "WHERE c.doc_id = ? ORDER BY c.ordinal",
                                      (anchor["doc_id"],)).fetchall()

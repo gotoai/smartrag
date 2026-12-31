@@ -33,8 +33,7 @@ def agent_error(err: Exception, kb_id: str | None = None) -> AgentError:
                           hint="Use a kb_id from list_kbs.")
     if isinstance(err, ChunkSuperseded):
         return AgentError(code="chunk_superseded",
-                          message="This passage has changed: its document was updated since "
-                                  "the search.",
+                          message="The passage doesn't exist.",
                           hint="Search again.",
                           details={"doc_id": str(err.details.get("doc_id", ""))})
     if isinstance(err, CursorExpired):
