@@ -1,0 +1,10 @@
+{
+  "label": "コマンドライン",
+  "position": 1,
+  "link": {
+    "type": "generated-index",
+    "title": "コマンドライン",
+    "description": "smartrag コマンドのリファレンスです。",
+    "slug": "/reference/cli"
+  }
+}

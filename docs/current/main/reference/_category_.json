@@ -1,0 +1,10 @@
+{
+  "label": "リファレンス",
+  "position": 5,
+  "link": {
+    "type": "generated-index",
+    "title": "リファレンス",
+    "description": "コマンド、検索クエリ、設定、対応ファイル形式の詳細です。",
+    "slug": "/reference"
+  }
+}

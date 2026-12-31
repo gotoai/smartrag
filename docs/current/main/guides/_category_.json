@@ -1,0 +1,10 @@
+{
+  "label": "ガイド",
+  "position": 4,
+  "link": {
+    "type": "generated-index",
+    "title": "ガイド",
+    "description": "ナレッジベースの作成から検索、エージェントとの接続まで、目的別のガイドです。",
+    "slug": "/guides"
+  }
+}

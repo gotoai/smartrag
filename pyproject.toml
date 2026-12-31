@@ -63,6 +63,9 @@ path = "src/smartrag/__about__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/smartrag"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/docs", "/.github"]  # the documentation site
+
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]

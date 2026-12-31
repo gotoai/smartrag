@@ -1,0 +1,42 @@
+{
+  "version.label": {
+    "message": "Next",
+    "description": "The label for version current"
+  },
+  "sidebar.docs.category.ガイド": {
+    "message": "Guides",
+    "description": "The label for category 'ガイド' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.ガイド.link.generated-index.title": {
+    "message": "Guides",
+    "description": "The generated-index page title for category 'ガイド' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.ガイド.link.generated-index.description": {
+    "message": "Guides by task, from creating a knowledge base to searching it and connecting an agent.",
+    "description": "The generated-index page description for category 'ガイド' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.リファレンス": {
+    "message": "Reference",
+    "description": "The label for category 'リファレンス' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.リファレンス.link.generated-index.title": {
+    "message": "Reference",
+    "description": "The generated-index page title for category 'リファレンス' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.リファレンス.link.generated-index.description": {
+    "message": "Commands, the query language, settings and supported file types in detail.",
+    "description": "The generated-index page description for category 'リファレンス' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.コマンドライン": {
+    "message": "Command line",
+    "description": "The label for category 'コマンドライン' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.コマンドライン.link.generated-index.title": {
+    "message": "Command line",
+    "description": "The generated-index page title for category 'コマンドライン' in sidebar 'docs'"
+  },
+  "sidebar.docs.category.コマンドライン.link.generated-index.description": {
+    "message": "Reference for the smartrag command.",
+    "description": "The generated-index page description for category 'コマンドライン' in sidebar 'docs'"
+  }
+}

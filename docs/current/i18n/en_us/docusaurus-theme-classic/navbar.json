@@ -1,0 +1,18 @@
+{
+  "logo.alt": {
+    "message": "GotoAI",
+    "description": "The alt text of navbar logo"
+  },
+  "item.label.Smart RAG": {
+    "message": "Smart RAG",
+    "description": "Navbar item with label Smart RAG"
+  },
+  "item.label.ドキュメント": {
+    "message": "Docs",
+    "description": "Navbar item with label ドキュメント"
+  },
+  "item.label.GitHub": {
+    "message": "GitHub",
+    "description": "Navbar item with label GitHub"
+  }
+}

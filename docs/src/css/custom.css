@@ -1,0 +1,59 @@
+/**
+ * Site-wide overrides on top of the classic theme.
+ * Japanese is the default locale, so the font stack leads with system
+ * Japanese faces on each platform and falls back to the theme default.
+ */
+:root {
+  --ifm-font-family-base: -apple-system, BlinkMacSystemFont, "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", "Noto Sans JP",
+    "Segoe UI", Roboto, sans-serif;
+  --ifm-color-primary: #2e6f95;
+  --ifm-color-primary-dark: #29638b;
+  --ifm-color-primary-darker: #275e83;
+  --ifm-color-primary-darkest: #204d6c;
+  --ifm-color-primary-light: #337ba3;
+  --ifm-color-primary-lighter: #3580ab;
+  --ifm-color-primary-lightest: #4691bb;
+}
+
+[data-theme="dark"] {
+  --ifm-color-primary: #7fb8d8;
+  --ifm-color-primary-dark: #66abd1;
+  --ifm-color-primary-darker: #59a4cd;
+  --ifm-color-primary-darkest: #368dbb;
+  --ifm-color-primary-light: #98c5df;
+  --ifm-color-primary-lighter: #a5cce3;
+  --ifm-color-primary-lightest: #cbe1ee;
+}
+
+/* The "Smart RAG" navbar item stands in for the brand title (see docusaurus.config.ts). */
+.navbar__product-title,
+.navbar__product-title.navbar__link--active {
+  color: var(--ifm-navbar-link-color);
+  font-weight: var(--ifm-font-weight-bold);
+  font-size: 1.1rem;
+  padding-left: 0;
+}
+
+/* ```text blocks hold prose (sample inputs, messages), so they wrap instead of
+   scrolling sideways. Other languages keep the default behaviour and
+   Docusaurus's word-wrap toggle. */
+pre.language-text code {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+/* Figure captions. The theme renders alt text into the `alt` attribute only, so
+   a caption is written as its own line right after the image. Smaller and muted
+   so it reads as a label rather than body text; the colour is a theme variable
+   so it follows light and dark mode on its own. Never italic: Japanese faces
+   have no italic, and the browser's synthesised slant looks broken.
+   The negative margin closes the paragraph gap the image leaves behind. */
+.caption {
+  display: block;
+  margin-top: calc(var(--ifm-paragraph-margin-bottom) * -0.75);
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  text-align: center;
+}
