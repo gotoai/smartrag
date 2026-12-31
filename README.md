@@ -565,6 +565,9 @@ documents by a key and lets each value contribute its best `--top` passages: wit
 
 - The key is any attribute the kb has, or `source`. Documents without a value for it are
   left out, and the output counts them.
+- The output also gives the number of documents for each value (`partitions.values` in
+  JSON), most first and at most 50 values. With quoted terms, only the documents that have
+  them count.
 - With a list for the key in `--attr` (a list of companies chosen elsewhere, say), the
   partitions are those values; the output names the values that have no documents.
 - Results keep one score across all partitions, so a company whose best passage ranks 40th

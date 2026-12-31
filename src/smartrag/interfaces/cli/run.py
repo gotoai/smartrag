@@ -1039,6 +1039,9 @@ def _render_search(r: KbSearchResponse) -> str:
         lines.append(f"partitions by {p.key}: {p.count}, top {p.top} each"
                      + (f" · {p.documents_without_key} documents without {p.key}"
                         if p.documents_without_key else ""))
+        lines.append("documents: " + ", ".join(f"{v.value} {v.documents}" for v in p.values)
+                     + (f", and {p.count - len(p.values)} more values"
+                        if p.count > len(p.values) else ""))
         if p.empty:
             lines.append(f"no documents for: {', '.join(str(v) for v in p.empty)}")
     for hit in r.results:

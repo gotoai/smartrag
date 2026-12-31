@@ -140,6 +140,11 @@ class AgentCompactHit(BaseModel):
                                                      "from its publisher. Not always given.")
 
 
+class AgentPartitionValue(BaseModel):
+    value: Attribute
+    documents: int
+
+
 class AgentPartitions(BaseModel):
     key: str
     top: int = Field(description="Hits each partition contributes at most.")
@@ -148,6 +153,10 @@ class AgentPartitions(BaseModel):
                                    "all of them.")
     documents_without_key: int = Field(
         description="Documents the filters leave that have no value for the key: left out.")
+    values: list[AgentPartitionValue] = Field(
+        default_factory=list,
+        description="How many documents of each value meet your quoted terms and filters, "
+                    "most first: at most 50 of the `count` values. The same on every page.")
     empty: list[Attribute] = Field(
         default_factory=list,
         description="Values your attributes filter lists for the key that no document "

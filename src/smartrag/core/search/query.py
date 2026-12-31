@@ -53,6 +53,7 @@ from smartrag.core.search.models import (
     KbSearchResponse,
     Matched,
     Partitions,
+    PartitionValue,
     SearchFilter,
     SearchHit,
 )
@@ -69,6 +70,8 @@ PARTITION_DEPTH_CAP = 10_000
 MAX_LIMIT = 50
 MAX_COMPACT_LIMIT = 100
 """A page of compact hits (about 300 characters each) is smaller than 50 full ones."""
+MAX_PARTITION_VALUES = 50
+"""Partitions a response counts the documents of: a key can have a value per document."""
 MAX_TOP = 10
 """Hits per partition: past ten, a search filtered to that one value serves better."""
 COMPACT_SNIPPET = 120
@@ -162,8 +165,11 @@ def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int 
 
         per_doc = None if group_by == "document" else max_per_doc
         need = offset + limit + 1
+        counts: list[PartitionValue] = []
         if split is not None and left is not None:
-            ordered = _select_partitioned(kb, scored, left, split, per_doc, top, need)
+            value_of = _document_values(kb, split)
+            counts = _count_values(left, split, value_of)
+            ordered = _select_partitioned(scored, left, value_of, per_doc, top, need)
         else:
             ordered = _best(kb, scored, left, per_doc, need)
         window = ordered[offset:offset + limit]
@@ -180,7 +186,7 @@ def search_kb(home: Home, kb_id: str, query: str, *, limit: int = 10, page: int 
             fallback_reason=fallback_reason, group_by=group_by,
             partitions=None if split is None else Partitions(
                 key=split.key, top=top, count=len(set(split.of.values())),
-                documents_without_key=split.without_key,
+                documents_without_key=split.without_key, values=counts,
                 empty=[split.display(v) for v in split.empty]),
             compact=compact, results=hits,
             page=offset // limit + 1,
@@ -425,14 +431,30 @@ def _documents(kb: OpenKb) -> Callable[[np.ndarray], list[object]]:
     return look_up
 
 
-def _select_partitioned(kb: OpenKb, scored: Scored, left: _Chunks, split: Partitioning,
+def _document_values(kb: OpenKb, split: Partitioning) -> dict[int, object]:
+    """Each document's value of the key, by the document's rowid, as `_Chunks.docs` has it."""
+    return {int(row[0]): split.of[row[1]] for row in kb.store.db.execute(
+        "SELECT rowid, doc_id FROM documents WHERE doc_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(split.of)),))}
+
+
+def _count_values(left: _Chunks, split: Partitioning,
+                  value_of: dict[int, object]) -> list[PartitionValue]:
+    """The documents left for each value, most first. A value whose documents do not meet
+    the query's condition counts 0."""
+    counts = dict.fromkeys(value_of.values(), 0)
+    for doc in np.unique(left.docs).tolist():
+        counts[value_of[doc]] += 1
+    most = sorted(counts.items(), key=lambda item: (-item[1], str(item[0])))
+    return [PartitionValue(value=split.display(value), documents=n)
+            for value, n in most[:MAX_PARTITION_VALUES]]
+
+
+def _select_partitioned(scored: Scored, left: _Chunks, value_of: dict[int, object],
                         per_doc: int | None, top: int, need: int) -> list[Ranked]:
     """The first `need` of what the partitions contribute, best first. A partition gives its
     best `top` chunks, chosen as `_select` chooses. Every ranked chunk is among those left,
     so its document comes from `left`, without reading chunk rows."""
-    value_of = {int(row[0]): split.of[row[1]] for row in kb.store.db.execute(
-        "SELECT rowid, doc_id FROM documents WHERE doc_id IN (SELECT value FROM json_each(?))",
-        (json.dumps(sorted(split.of)),))}
     ids, scores = _ranked(scored)
     docs = left.docs[left.positions(ids)]
     # Only then can a document's other chunks fill a partition.

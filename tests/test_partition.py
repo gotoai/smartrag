@@ -73,6 +73,37 @@ def test_each_partition_contributes_its_best_hit(home):
         "sec_code", 1, 3, 1, [])
 
 
+def _counts(r):
+    return [(v.value, v.documents) for v in r.partitions.values]
+
+
+def test_each_value_has_its_number_of_documents(home):
+    r = _search(home, partition_by="sec_code")
+    assert _counts(r) == [("7203", 2), ("9064", 2), ("6758", 1)]
+    assert sum(n for _, n in _counts(r)) == r.matched.documents
+    # The same on every page.
+    first = _search(home, partition_by="sec_code", limit=1)
+    assert _counts(_search(home, partition_by="sec_code", limit=1,
+                           cursor=first.next_cursor)) == _counts(r)
+    r = _search(home, partition_by="fiscal_year",
+                filters=SearchFilter(attributes={"sec_code": ["7203", "6758"]}))
+    assert _counts(r) == [(2026, 2), (2025, 1)]
+
+
+def test_quoted_terms_narrow_the_counts(home):
+    r = _search(home, '"電子申告"', partition_by="sec_code")
+    assert _counts(r) == [("9064", 1), ("6758", 0), ("7203", 0)]
+    assert r.partitions.count == 3 and r.matched.documents == 1
+    r = _search(home, '"どこにもない"', partition_by="sec_code")
+    assert not r.results and {n for _, n in _counts(r)} == {0}
+
+
+def test_the_values_counted_are_limited(home, monkeypatch):
+    monkeypatch.setattr("smartrag.core.search.query.MAX_PARTITION_VALUES", 2)
+    r = _search(home, partition_by="sec_code")
+    assert _counts(r) == [("7203", 2), ("9064", 2)] and r.partitions.count == 3
+
+
 def test_scores_are_global_across_partitions(home):
     # The same chunks, ranked over the same documents without partitioning.
     every = _search(home, limit=50, max_per_doc=50, compact=False,
@@ -193,6 +224,7 @@ def test_agents_get_compact_partitioned_hits_without_paths(home):
                               attributes={"sec_code": [*CODES, "0000"]})
     assert [h.partition for h in r.results] == ["7203", "9064", "6758"]
     assert r.partitions is not None and r.partitions.empty == ["0000"]
+    assert r.partitions.values[0].model_dump() == {"value": "7203", "documents": 2}
     text = r.model_dump_json()
     assert "file_path" not in text and str(home.root.parent) not in text
     full = _service(home).search("co", QUERY, partition_by="sec_code", compact=False)
@@ -226,6 +258,7 @@ def test_cli_partition_options(home):
     text = runner.invoke(app, base)
     assert text.exit_code == 0, text.output
     assert "partitions by sec_code: 3, top 1 each · 1 documents without sec_code" in text.output
+    assert "documents: 7203 2, 6758 1, 9064 1\n" in text.output
     assert "1. [9064] 賃金" in text.output and "3. [7203] 相続税" in text.output
     as_json = runner.invoke(app, [*base[:2], str(home.root), "--format", "json", *base[3:],
                                   "--top", "2", "--compact=false"])

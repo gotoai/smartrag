@@ -91,6 +91,8 @@ def instructions(kbs: list[AgentKb]) -> str:
          "attributes filter: "
          "each entity's best passages come back, pages of up to 100, ranked by one score. "
          "partitions.empty lists the values with no documents."),
+        ("- To count documents by an attribute, search with partition_by once: "
+         "partitions.values gives the number of documents for each value."),
     ]
     return "\n".join(lines)
 
@@ -186,7 +188,8 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
     server.add_tool(search, title="Search a knowledge base", annotations=READ_ONLY,
                     description="Search one knowledge base for evidence: ranked passages with "
                                 "snippets and citations, never an answer. partition_by gives "
-                                "each value's (e.g. each author's) best passages. "
+                                "each value's (e.g. each author's) best passages and its "
+                                "number of documents. "
                                 "matched counts the passages and documents that meet your "
                                 "quoted terms and filters. The best 3 passages of each "
                                 "document come first, the others after them. read widens a passage; next_cursor gives more results.")

@@ -111,6 +111,12 @@ class CompactHit(BaseModel):
                                                      "source's attributes.")
 
 
+class PartitionValue(BaseModel):
+    value: Attribute
+    documents: int = Field(description="Documents with this value that meet the condition and "
+                                       "the filters.")
+
+
 class Partitions(BaseModel):
     """How a partitioned search split the documents the filters left."""
 
@@ -120,6 +126,10 @@ class Partitions(BaseModel):
                                    "documents the filters leave.")
     documents_without_key: int = Field(
         description="Documents the filters leave that have no value for the key: left out.")
+    values: list[PartitionValue] = Field(
+        default_factory=list,
+        description="How many documents each value has, most first: at most 50 of the `count` "
+                    "values.")
     empty: list[Attribute] = Field(
         default_factory=list,
         description="Values the filter on the key lists that no document left by the "
