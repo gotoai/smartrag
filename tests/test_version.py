@@ -105,9 +105,9 @@ def test_another_version_is_refused_until_reindexed(agent_home, version):
 
 def test_agents_do_not_see_a_kb_of_another_version(agent_home):
     service = AgentService(agent_home, embedders=QueryEmbedders(lambda _config: CharEmbedder()))
-    assert [kb.kb_id for kb in service.list_kbs().kbs] == ["legal"]
+    assert [kb.kb_id for kb in service.list_kbs().kbs] == ["factory", "legal"]
     stamp(agent_home, OTHERS[0])
-    assert service.list_kbs().kbs == []
+    assert [kb.kb_id for kb in service.list_kbs().kbs] == ["factory"]
     error = agent_error(VersionMismatch("the index of kb 'legal' …"), "legal")
     assert error.code == "not_found" and "index" not in error.message
 

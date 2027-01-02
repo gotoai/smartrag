@@ -1,4 +1,4 @@
-"""`smartrag serve`: independent servers (the query plane, the web console) in one process.
+"""`smartrag serve`: independent servers (MCP over HTTP, the web console) in one process.
 
 Every socket is bound before any server starts, so a busy port fails the start with
 nothing running. The servers share one event loop and one signal handler: Ctrl-C or
@@ -16,6 +16,7 @@ import socket
 from collections.abc import Iterator
 from dataclasses import dataclass
 from types import FrameType
+from typing import Literal
 
 import uvicorn
 from starlette.types import ASGIApp
@@ -28,6 +29,7 @@ class Listener:
     app: ASGIApp
     sock: socket.socket
     host: str
+    lifespan: Literal["on", "off"] = "off"
 
     @property
     def port(self) -> int:
@@ -75,7 +77,8 @@ def configure_logging(level: str) -> None:
 def run(listeners: list[Listener], log_level: str) -> None:
     servers = [
         _Server(uvicorn.Config(item.app, host=item.host, port=item.port, log_level=log_level,
-                               access_log=False, server_header=False, lifespan="off"))
+                               access_log=False, server_header=False,
+                               lifespan=item.lifespan))
         for item in listeners
     ]
 

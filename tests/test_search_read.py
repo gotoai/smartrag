@@ -211,7 +211,7 @@ def test_search_errors(home, tmp_path):
     home.new("empty")
     with pytest.raises(IndexNotReady):
         search_kb(home, "empty", "x")
-    home.new("factory", remote="https://rag.example.jp", token_env="T")
+    home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="T")
     with pytest.raises(InvalidRequest, match="remote"):
         search_kb(home, "factory", "x")
     with pytest.raises(InvalidRequest):

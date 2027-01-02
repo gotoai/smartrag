@@ -1,4 +1,5 @@
-"""`smartrag mcp`: the agent-facing MCP server over stdio.
+"""The agent-facing MCP server, and `smartrag mcp`, which runs it over stdio. Over HTTP it is
+run by `smartrag.interfaces.mcp.http`.
 
 A thin adapter over `smartrag.interfaces.agent.AgentService`: read-only tools over the kbs
 usable at each call. One process may outlive many chats, so nothing it says at startup
@@ -6,10 +7,11 @@ limits a later call: the instructions name the kbs of that moment and point to `
 and `kb_id` is a plain string in every schema. Each result
 carries the model as structured content and as compact JSON text (Japanese unescaped);
 each failure is a tool result with `isError` and `{"error": {code, message, hint}}`, so
-the model reads it. Tool functions are synchronous: the SDK runs each call in a worker
+the model reads it. An argument a tool does not have is such a failure too: ignoring it, as
+the SDK does, would give unfiltered results for a misspelled filter. Tool functions are synchronous: the SDK runs each call in a worker
 thread, so calls run side by side and a slow search never stalls the session.
 
-stdout carries only the protocol. Logs go to stderr at warning level and never contain
+Over stdio, stdout carries only the protocol. Logs go to stderr at warning level and never contain
 query text (v1 keeps no query log).
 
 No `from __future__ import annotations` here: the SDK reads the tools' signatures at
@@ -19,15 +21,18 @@ registration, so the annotations must be real objects.
 import json
 import logging
 from collections.abc import Callable
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.requests import Request
 
 from smartrag.__about__ import __version__
-from smartrag.core.errors import SmartRAGError
+from smartrag.core.errors import InvalidRequest, SmartRAGError
 from smartrag.core.operations import AttributeCondition, Home
+from smartrag.core.util.remote import SERVER_NAME
 from smartrag.interfaces.agent import AgentService, QueryEmbedders, agent_error
 from smartrag.interfaces.agent.models import (
     AgentKb,
@@ -52,13 +57,18 @@ QUERY = ("Up to 2,000 characters. \"Double quotes\" mark an exact term that ever
 
 KbId = Annotated[str, Field(description="A kb_id from list_kbs.")]
 
+ToolContext = Context[Any, Request]
+"""What the SDK gives a tool about the call, outside the tool's own parameters."""
 
-def instructions(kbs: list[AgentKb]) -> str:
+
+def instructions(kbs: list[AgentKb] | None) -> str:
     """The server instructions: the kbs usable at startup, one line each, and how to use
-    them."""
+    them. None: they are not listed, only `list_kbs` is named."""
     lines = [("Smart RAG searches knowledge bases for evidence: passages with citations. "
               "It never writes the answer; you do, from the evidence."), ""]
-    if kbs:
+    if kbs is None:
+        lines.append("list_kbs gives the knowledge bases you can search.")
+    elif kbs:
         lines.append("Knowledge bases when this server started (list_kbs gives the current "
                      "ones):")
         lines += [f"- {kb.kb_id}: {kb.description}" for kb in kbs]
@@ -97,32 +107,70 @@ def instructions(kbs: list[AgentKb]) -> str:
     return "\n".join(lines)
 
 
+HTTP_INSTRUCTIONS = instructions(None)
+"""A server over HTTP runs for long and serves several projects, so it lists no kbs."""
+
+
+def _failed(exc: Exception, kb_id: str | None = None) -> CallToolResult:
+    error = agent_error(exc, kb_id).model_dump(exclude_defaults=True)
+    text = json.dumps({"error": error}, ensure_ascii=False)
+    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+
+class _Server(MCPServer):
+    """Refuses arguments that do not fit a tool, in the same shape as its other failures."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any],
+                        context: Context[Any, Any] | None = None) -> Any:
+        for tool in await self.list_tools():
+            takes = tool.input_schema.get("properties", {})
+            unknown = [key for key in arguments if key not in takes]
+            if tool.name == name and unknown:
+                return _failed(InvalidRequest(
+                    f"{name} has no argument {', '.join(map(repr, unknown))}; "
+                    f"it takes: {', '.join(takes) or 'none'}"))
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            if not isinstance(exc.__cause__, ValidationError):
+                raise
+            return _failed(InvalidRequest("; ".join(
+                f"{'.'.join(map(str, item['loc']))}: {item['msg']}"
+                for item in exc.__cause__.errors())))
+
+
 def _result(call: Callable[[], BaseModel], kb_id: str | None = None) -> CallToolResult:
     try:
         model = call()
     except Exception as exc:  # every failure becomes a result the model reads
         if not isinstance(exc, SmartRAGError):
             log.exception("tool call failed")
-        error = agent_error(exc, kb_id).model_dump(exclude_defaults=True)
-        text = json.dumps({"error": error}, ensure_ascii=False)
-        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+        return _failed(exc, kb_id)
     return CallToolResult(
         content=[TextContent(type="text", text=model.model_dump_json(exclude_none=True))],
         structured_content=model.model_dump(mode="json"))
 
 
 def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPServer:
+    """The server over one project."""
     service = AgentService(home, embedders)
-    server = MCPServer(name="smartrag", title="Smart RAG", version=__version__,
-                       instructions=instructions(service.list_kbs().kbs), log_level="WARNING")
+    return new_server(lambda _ctx: service, instructions(service.list_kbs().kbs))
 
-    def list_kbs() -> Annotated[CallToolResult, AgentKbList]:
-        return _result(service.list_kbs)
 
-    def describe_sources(kb_id: KbId) -> Annotated[CallToolResult, KbDescription]:
-        return _result(lambda: service.describe_sources(kb_id), kb_id)
+def new_server(service_of: Callable[[ToolContext], AgentService], about: str) -> MCPServer:
+    """The server whose calls are answered by `service_of` the call's context."""
+    server = _Server(name=SERVER_NAME, title="Smart RAG", version=__version__,
+                       instructions=about, log_level="WARNING")
+
+    def list_kbs(ctx: ToolContext) -> Annotated[CallToolResult, AgentKbList]:
+        return _result(lambda: service_of(ctx).list_kbs())
+
+    def describe_sources(ctx: ToolContext,
+                         kb_id: KbId) -> Annotated[CallToolResult, KbDescription]:
+        return _result(lambda: service_of(ctx).describe_sources(kb_id), kb_id)
 
     def search(
+        ctx: ToolContext,
         kb_id: KbId,
         query: Annotated[str, Field(description=QUERY)],
         k: Annotated[int, Field(description="Results per page: 1-50, or 1-100 for compact "
@@ -158,7 +206,7 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
                         "partition_by, off without. read gives the full passage and "
                         "citation.")] = None,
     ) -> Annotated[CallToolResult, AgentSearchResponse]:
-        return _result(lambda: service.search(
+        return _result(lambda: service_of(ctx).search(
             kb_id, query, k=k, cursor=cursor, source=source or (), file_type=file_type or (),
             modified_after=modified_after, modified_before=modified_before,
             attributes=attributes, document=document, partition_by=partition_by, top=top,
@@ -166,6 +214,7 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
             kb_id)
 
     def read(
+        ctx: ToolContext,
         kb_id: KbId,
         chunk_id: Annotated[str, Field(description="A chunk_id from a search result.")],
         scope: Annotated[Literal["chunk", "neighbors", "section", "document"], Field(
@@ -175,7 +224,8 @@ def build_server(home: Home, *, embedders: QueryEmbedders | None = None) -> MCPS
         cursor: Annotated[str | None, Field(
             description="next_cursor from the previous page of the same read.")] = None,
     ) -> Annotated[CallToolResult, AgentReadResponse]:
-        return _result(lambda: service.read(kb_id, chunk_id, scope=scope, cursor=cursor), kb_id)
+        return _result(
+            lambda: service_of(ctx).read(kb_id, chunk_id, scope=scope, cursor=cursor), kb_id)
 
     server.add_tool(list_kbs, title="List knowledge bases", annotations=READ_ONLY,
                     description="List the knowledge bases you can search, each with what it "

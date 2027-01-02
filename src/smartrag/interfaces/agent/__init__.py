@@ -1,7 +1,6 @@
 """The agent's view of a home: usable kbs, search and read.
 
-Core library, no MCP dependency: the MCP server (`smartrag.interfaces.mcp`) is a thin adapter over
-`AgentService`, and the kb-aware Web API can return the same models.
+The MCP server (`smartrag.interfaces.mcp`) is a thin adapter over `AgentService`.
 """
 
 from smartrag.interfaces.agent.catalog import MAX_DESCRIPTION, AgentCatalog, agent_description

@@ -1,7 +1,7 @@
 """How `smartrag run` prints: text for people, JSON for programs (`--format json`).
 
 In JSON mode every outcome is one JSON document on stdout, failures included
-(`{"error": {"code", "message", "details"}}`, the Web API's error shape), so a caller
+(`{"error": {"code", "message", "details"}}`), so a caller
 (for example an agent application like Kari) reads stdout either way and checks the
 exit code. In text mode errors go to stderr.
 

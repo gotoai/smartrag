@@ -1,8 +1,8 @@
-"""Errors shared by the engine and the Web API, each with a stable `code`.
+"""The library's errors, each with a stable `code`.
 
-The API renders every error in one shape, `{"error": {"code", "message", "details"}}`
-(see `smartrag.api.errors`). Codes are part of the contract: clients and agents branch
-on them, so a code is never renamed once released.
+Every interface gives an error in one shape, `{"error": {"code", "message", ...}}`. Codes are
+part of the contract: programs and agents branch on them, so a code is never renamed once
+released.
 """
 
 from __future__ import annotations
@@ -102,6 +102,49 @@ class Unsupported(SmartRAGError):
 
     status = 501
     code = "unsupported"
+
+
+class RemoteUnreachable(SmartRAGError):
+    """The server of a remote kb gave no answer to use. This says nothing about what the kb
+    holds."""
+
+    status = 502
+    code = "remote_unreachable"
+
+
+class RemoteAuthRequired(SmartRAGError):
+    """The server of a remote kb wants a token: none was given, or not a valid one."""
+
+    status = 502
+    code = "remote_auth_required"
+
+
+class RemoteRateLimited(SmartRAGError):
+    """The server of a remote kb is called too often."""
+
+    status = 503
+    code = "remote_rate_limited"
+
+
+class RemoteIncompatible(SmartRAGError):
+    """The server of a remote kb is not a Smart RAG, or gave a result that this one cannot
+    read. `details` carries `server_version`, None when it is not a Smart RAG."""
+
+    status = 502
+    code = "remote_incompatible"
+
+
+class RemoteError(SmartRAGError):
+    """A remote kb's server answered with an error of its own: `code` is the server's, and
+    `hint` its advice to an agent."""
+
+    status = 502
+
+    def __init__(self, code: str, message: str, hint: str,
+                 details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, details)
+        self.code = code
+        self.hint = hint
 
 
 class CursorExpired(SmartRAGError):

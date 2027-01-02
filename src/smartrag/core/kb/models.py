@@ -106,6 +106,18 @@ class KbVerified(BaseModel):
     took_ms: int
 
 
+class RemoteVerified(BaseModel):
+    """The server of a remote kb answered, and offers the kb."""
+
+    kb: str
+    endpoint: str
+    remote_kb: str
+    server_version: str
+    description: str
+    """The kb's description on the server."""
+    took_ms: int
+
+
 class EnvInfo(BaseModel):
     referenced: list[str]
     missing: list[str]

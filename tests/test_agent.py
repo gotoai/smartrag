@@ -52,6 +52,7 @@ def _listed(service) -> list[str]:
 def test_only_usable_kbs_are_listed(agent_home):
     service = _service(agent_home)
     assert [kb.model_dump() for kb in service.list_kbs().kbs] == [
+        {"kb_id": "factory", "description": "A remote kb."},
         {"kb_id": "legal", "description": "税務と人事の資料: 相続税、電子申告、休暇と賃金の規程。"}]
 
 
@@ -61,7 +62,7 @@ def test_description_is_one_paragraph_cut_to_the_limit():
     assert agent_description("  a\n\n b  ") == "a b"
 
 
-@pytest.mark.parametrize("kb_id", ["nodesc", "empty", "later", "factory", "nope", "../legal"])
+@pytest.mark.parametrize("kb_id", ["nodesc", "empty", "later", "nope", "../legal"])
 def test_hidden_and_unknown_kbs_are_refused_alike(agent_home, kb_id):
     service = _service(agent_home)
     for call in (lambda: service.search(kb_id, "相続税"), lambda: service.describe_sources(kb_id),
@@ -75,7 +76,7 @@ def test_a_kb_that_stops_qualifying_is_refused(agent_home):
     service = _service(agent_home)
     for leftover in agent_home.kb_dir("legal").glob("index.db*"):
         leftover.unlink()
-    assert service.list_kbs().kbs == []
+    assert _listed(service) == ["factory"]
     with pytest.raises(NotFound):
         service.search("legal", "相続税")
 
@@ -83,12 +84,12 @@ def test_a_kb_that_stops_qualifying_is_refused(agent_home):
 def test_a_kb_that_qualifies_later_is_offered_without_a_restart(agent_home, tmp_path):
     service = _service(agent_home)
     sync_kb(agent_home, "later", embedder=CharEmbedder())
-    assert _listed(service) == ["later", "legal"]
+    assert _listed(service) == ["factory", "later", "legal"]
     found = service.search("later", "相続税").results[0]
     assert service.read("later", found.chunk_id).chunks
     assert service.describe_sources("later").documents == 3
     agent_home.set("nodesc", description="Now described.")
-    assert _listed(service) == ["later", "legal", "nodesc"]
+    assert _listed(service) == ["factory", "later", "legal", "nodesc"]
 
     agent_home.new("new", description="Made while the server runs.", **own_endpoint())
     add_source(agent_home, "new", "docs", str(tmp_path / "docs"))
@@ -100,7 +101,7 @@ def test_a_kb_that_qualifies_later_is_offered_without_a_restart(agent_home, tmp_
 def test_a_deleted_kb_is_refused(agent_home):
     service = _service(agent_home)
     shutil.rmtree(agent_home.kb_dir("legal"))
-    assert _listed(service) == []
+    assert _listed(service) == ["factory"]
     with pytest.raises(NotFound):
         service.search("legal", "相続税")
 

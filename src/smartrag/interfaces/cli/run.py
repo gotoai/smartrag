@@ -39,6 +39,7 @@ from smartrag.core.operations import (
     KbVerified,
     ProjectList,
     ProviderList,
+    RemoteVerified,
     SearchFilter,
     SourceAdded,
     SourceList,
@@ -188,12 +189,14 @@ def kb_new(
                                   help="Smallest chunk, not greater than the target.",
                                   show_default="80"),
     remote: str = typer.Option(None, "--remote",
-                               help="Make a remote kb: the https:// URL of its Smart RAG server."),
+                               help="Make a remote kb: the https:// MCP address of its "
+                                    "project, such as https://HOST/v1/projects/3/mcp."),
     remote_kb: str = typer.Option(None, "--remote-kb",
                                   help="The kb's id on the remote server.",
                                   show_default="the --kb id"),
     token_env: str = typer.Option(None, "--token-env",
-                                  help="Environment variable holding your token for --remote."),
+                                  help="Environment variable holding your token for --remote, if its "
+                                       "server needs one."),
 ) -> None:
     """Create a kb: its folder and config.yaml."""
     state = _state(ctx)
@@ -309,7 +312,8 @@ def kb_set(
 @kb_app.command("verify")
 def kb_verify(ctx: typer.Context, kb: str = typer.Option(..., "--kb", help="The kb's id.")) -> None:
     """Check a kb's embedding provider with one short test embedding: the URL, the key,
-    the model and the vector size. Sends a few tokens to the provider."""
+    the model and the vector size. Sends a few tokens to the provider. For a remote kb, call
+    its server instead: the address, the token, the version and the kb's id."""
     state = _state(ctx)
     invoke(state, lambda: state.home.verify(kb), _render_kb_verified)
 
@@ -774,7 +778,11 @@ def _render_provider_list(result: ProviderList) -> str:
     return "\n\n".join(blocks)
 
 
-def _render_kb_verified(result: KbVerified) -> str:
+def _render_kb_verified(result: KbVerified | RemoteVerified) -> str:
+    if isinstance(result, RemoteVerified):
+        return (f"kb {result.kb!r}: smartrag {result.server_version} answered in "
+                f"{result.took_ms} ms and offers kb {result.remote_kb!r}\n"
+                f"url   {result.endpoint}\nabout {result.description or '(no description)'}")
     return (f"kb {result.kb!r}: {result.provider_id} / {result.model_profile_id} answered "
             f"in {result.took_ms} ms\nspace {result.vector_space}\nurl   {result.url}")
 

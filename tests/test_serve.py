@@ -10,27 +10,15 @@ import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
 
+import httpx2
 import pytest
+from mcp import Client
 from typer.testing import CliRunner
 
-from smartrag.api.context import ON_BEHALF_OF_HEADER
 from smartrag.core.operations import Home
 from smartrag.interfaces.cli.main import app
 
 runner = CliRunner()
-
-
-def test_query_and_ops_endpoints_need_no_key(client):
-    for path in ["/v1/sources", "/v1/search?q=休暇", "/healthz", "/version", "/readyz"]:
-        assert client.get(path).status_code == 200, path
-
-
-def test_on_behalf_of_reaches_the_engine(client, engine):
-    search = client.post("/v1/search", json={"query": "副業"},
-                         headers={ON_BEHALF_OF_HEADER: "tanaka@example.jp"}).json()
-    client.post("/v1/feedback", json={"query_id": search["query_id"], "signal": "click"},
-                headers={ON_BEHALF_OF_HEADER: "tanaka@example.jp"})
-    assert engine.feedback[-1][0].on_behalf_of == "tanaka@example.jp"
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "example.com", "::"])
@@ -50,7 +38,7 @@ def test_serve_refuses_a_non_loopback_host_from_the_environment(monkeypatch):
 @pytest.fixture
 def clean_env(monkeypatch):
     for name in ("SMARTRAG_HOST", "SMARTRAG_PORT", "SMARTRAG_CONSOLE", "SMARTRAG_CONSOLE_PORT",
-                 "SMARTRAG_CONSOLE_TOKEN"):
+                 "SMARTRAG_CONSOLE_TOKEN", "SMARTRAG_MCP"):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
@@ -58,7 +46,7 @@ def clean_env(monkeypatch):
 def test_serve_without_the_console_has_nothing_to_serve(clean_env):
     result = runner.invoke(app, ["serve", "--console=false"])
     assert result.exit_code == 2
-    assert "query plane is not available yet" in result.output
+    assert "nothing to serve" in result.output
 
 
 def test_serve_without_the_console_from_the_environment(clean_env):
@@ -98,7 +86,7 @@ def test_serve_fails_when_the_console_port_is_busy(clean_env, tmp_path):
     assert f"cannot listen on 127.0.0.1:{port}" in result.output
 
 
-def _start(args, env, **popen):
+def _start(args, env, first="Web console: ", **popen):
     proc = subprocess.Popen(
         [sys.executable, "-c", "from smartrag.interfaces.cli.main import main; main()", "serve", *args],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, **popen)
@@ -107,8 +95,8 @@ def _start(args, env, **popen):
     while time.monotonic() < deadline:
         line = proc.stderr.readline()
         lines.append(line)
-        if line.startswith("Web console: "):
-            return proc, line.split(" ", 2)[2].strip(), lines
+        if line.startswith(first):
+            return proc, line.removeprefix(first).strip(), lines
     proc.kill()
     raise AssertionError("serve did not start: " + "".join(lines))
 
@@ -124,8 +112,6 @@ def test_serve_starts_the_console_and_stops_on_ctrl_c(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("SMARTRAG_")}
     proc, url, lines = _start(["--home", str(home.root), "--console-port", "0"], env)
     try:
-        lines.append(proc.stderr.readline())
-        assert "Query plane: not available yet" in lines[-1]
         base, _, query = url.partition("?")
         token = query.removeprefix("token=")
         assert len(token) >= 32
@@ -139,6 +125,7 @@ def test_serve_starts_the_console_and_stops_on_ctrl_c(tmp_path):
         _out, err = proc.communicate(timeout=30)
     assert proc.returncode == 0
     log = "".join(lines) + err
+    assert "MCP: " not in log
     assert log.count(token) == 1
     assert '"GET /" 401' in log
 
@@ -168,6 +155,29 @@ def test_serve_limited_to_one_project(tmp_path, more):
     finally:
         proc.send_signal(signal.SIGINT)
         proc.communicate(timeout=30)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="stops serve with SIGINT")
+@pytest.mark.parametrize("console", ["true", "false"])
+async def test_serve_mcp_over_http(agent_home, console):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SMARTRAG_")}
+    proc, line, lines = _start(
+        ["--home", str(agent_home.root), "--mcp=true", "--port", "0", "--project", "0",
+         f"--console={console}", "--console-port", "0"], env, first="MCP: ")
+    try:
+        url, _, about = line.partition(" ")
+        assert url.endswith("/v1/projects/0/mcp") and "no authentication" in about
+        assert any(text.startswith("Web console: ") for text in lines) == (console == "true")
+        async with Client(url) as client:
+            found = await client.call_tool("search", {"kb_id": "legal", "query": '"賃金"'})
+        assert not found.is_error and found.structured_content["results"]
+        async with httpx2.AsyncClient() as http:
+            other = await http.post(url.replace("/0/", "/1/"), json={})
+        assert other.status_code == 404
+    finally:
+        proc.send_signal(signal.SIGINT)
+        proc.communicate(timeout=30)
+    assert proc.returncode == 0
 
 
 @pytest.mark.parametrize("value", ["-1", "x", "1.5"])

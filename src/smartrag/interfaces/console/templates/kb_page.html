@@ -82,7 +82,7 @@
       {% if kb.remote %}
       <tr><th>サーバーURL</th><td><code>{{ kb.remote.endpoint }}</code></td></tr>
       <tr><th>リモートの知識ベースID</th><td><code>{{ kb.remote.kb }}</code></td></tr>
-      <tr><th>トークン</th><td><code>{{ kb.remote.token }}</code></td></tr>
+      <tr><th>トークン</th><td>{% if kb.remote.token %}<code>{{ kb.remote.token }}</code>{% else %}なし{% endif %}</td></tr>
       {% endif %}
     </table>
     {% else %}

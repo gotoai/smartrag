@@ -533,11 +533,14 @@ def test_the_form_makes_only_local_kbs(signed_in, home):
 
 
 def test_the_page_of_a_remote_kb(signed_in, home):
-    home.new("factory", remote="https://rag.example.jp", remote_kb="plant",
+    home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", remote_kb="plant",
              token_env="FACTORY_TOKEN")
     page = signed_in.get("/projects/0/kbs/factory").text
-    assert "<code>https://rag.example.jp</code>" in page and "<code>plant</code>" in page
+    assert "<code>https://rag.example.jp/v1/projects/3/mcp</code>" in page and "<code>plant</code>" in page
     assert "<code>${FACTORY_TOKEN}</code>" in page
+    home.new("open", remote="https://rag.example.jp/v1/projects/3/mcp")
+    page = signed_in.get("/projects/0/kbs/open").text
+    assert "<th>トークン</th><td>なし</td>" in page
     assert "埋め込みはリモートのサーバーが行います" in page
     assert 'id="kb-embedding"' not in page
 
@@ -865,7 +868,7 @@ def test_an_indexed_kb_keeps_its_chunk_sizes(signed_in, home):
 
 
 def test_a_remote_kb_has_no_chunk_settings(signed_in, home):
-    home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
+    home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="FACTORY_TOKEN")
     section = _chunk_section(signed_in.get("/projects/0/kbs/factory").text)
     assert "チャンク分割はリモートのサーバーが行います" in section and "<form" not in section
     response = signed_in.post("/projects/0/kbs/factory/chunk", headers=ORIGIN, data={"chunk_max": "600"})
@@ -1018,7 +1021,7 @@ def test_sources_need_the_origin_and_a_session(signed_in, home, folders):
 
 def test_sources_on_the_new_kb_page_and_a_remote_kb(signed_in, home):
     assert "「作成」の後に" in _sources_section(signed_in.get("/new-kb").text)
-    home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
+    home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="FACTORY_TOKEN")
     section = _sources_section(signed_in.get("/projects/0/kbs/factory").text)
     assert "リモートのサーバーが管理します" in section and "追加</a>" not in section
 

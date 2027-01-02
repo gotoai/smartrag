@@ -1,9 +1,7 @@
 """What `kb search` and `kb read` return.
 
-These follow the Web API's search contract (`smartrag.engine.models`) and add what a kb-aware
-search needs: the kb, the condition as it was read and how much meets it, what the results
-are ranked by, each result's freshness, and page ranges and cell locations in citations.
-When `serve` is rebuilt for kbs, it returns these same models.
+A search result names the kb, the condition as it was read and how much meets it, what the
+results are ranked by, each result's freshness, and page ranges and cell locations in citations.
 """
 
 from __future__ import annotations

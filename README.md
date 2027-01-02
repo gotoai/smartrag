@@ -10,13 +10,13 @@ Status: **pre-alpha** (0.1.x). Working today:
   and vectors from a catalog of embedding providers. It reads PDF,
   Office, HTML, Markdown and other markup, RTF, e-mail, JSON/YAML/XML, CSV/TSV/Excel and any
   other text file.
-- **Search and reading** with `kb search` and `kb read`, and for agents with `smartrag mcp`.
+- **Search and reading** with `kb search` and `kb read`, and for agents with `smartrag mcp`,
+  or [over HTTP](#over-http) from other machines.
+- **Remote kbs**: kbs that [another Smart RAG server](#remote-kbs) holds and searches.
 - **A web console** for kb owners, `smartrag serve`: create kbs, add sources, build and
   update indexes.
 
-Still to come: the Web API (its contract exists and is tested on an in-memory engine, but it
-is not served), searching a remote kb (`kb new --remote` creates one, `kb search` and
-`kb read` refuse it, and agents do not see it), schedules in the console, `doc list|show`,
+Still to come: schedules in the console, `doc list|show`,
 `kb export|import|eval|doctor`, and PostgreSQL.
 
 ## Run
@@ -26,9 +26,9 @@ uv venv --python 3.12 && uv pip install -e '.[dev]'
 .venv/bin/pytest
 ```
 
-`serve` binds a loopback address only (`127.0.0.1`, `::1` or `localhost`). Its query plane
-does not authenticate callers: access from other machines goes through a gateway in front of
-it, which handles TLS and API keys. Its web console needs a token and is never put behind a
+`serve` binds a loopback address only (`127.0.0.1`, `::1` or `localhost`). Its
+[MCP endpoint](#over-http) does not authenticate callers: access from other machines goes
+through a proxy or gateway in front of it, which handles TLS and API keys. Its web console needs a token and is never put behind a
 gateway (see [Web console](#web-console)).
 
 ## Knowledge bases
@@ -63,8 +63,9 @@ Quote any value that contains spaces, `*`, `!` or `$` in single quotes (`'*.pdf'
 ```
 smartrag run [--env FILE] [--home DIR] [--project N] [--format text|json] SUBJECT VERB [OPTIONS] [ARGUMENTS]
 smartrag mcp [--env FILE] [--home DIR] [--project N]
-smartrag serve [--env FILE] [--home DIR] [--project N] [--host HOST] [--port PORT]
-               [--console=true|false] [--console-port PORT] [--kb-pages-only=true|false]
+smartrag serve [--env FILE] [--home DIR] [--project N] [--host HOST]
+               [--mcp=true|false] [--port PORT] [--console=true|false]
+               [--console-port PORT] [--kb-pages-only=true|false]
                [--log-level LEVEL] [--exit-with-parent=true|false]
 smartrag version
 ```
@@ -83,8 +84,8 @@ smartrag version
   belongs to one project and lives in `<home>/<N>/<kb id>/`, so a kb id is unique within
   its project only. A project is only this folder level: [`project list`](#project-list)
   shows the ones there are, and `kb new` creates the folder when it is missing. Someone who works alone never needs
-  the option. For `smartrag serve` it is different: without it, the web console covers
-  every project.
+  the option. For `smartrag serve` it is different: without it, every project
+  is served.
 - `--format text` (default) prints for people, errors on stderr. `--format json` prints one
   JSON document on stdout, also for a failure (`{"error": {"code", "message", "details"}}`);
   `kb sync` and `kb reindex` print [one per line](#kb-sync). A wrong command line (exit 2) is
@@ -146,7 +147,7 @@ kb. `kb list` and `kb status` show the mismatch.
 | [`kb list`](#kb-list) | List the kbs of one project |
 | [`kb new`](#kb-new) | Create a kb |
 | [`kb set`](#kb-set) | Change a kb's title, description or hidden attributes, or its provider and model before the first sync |
-| [`kb verify`](#kb-verify) | Test the kb's embedding provider with one request |
+| [`kb verify`](#kb-verify) | Test the kb's embedding provider, or a remote kb's server, with one request |
 | [`kb status`](#kb-status) | Show a kb's settings, index and warnings |
 | [`kb describe`](#kb-describe) | Show what a kb holds: its sources, documents and attributes |
 | [`kb remove`](#kb-remove) | Delete a kb |
@@ -205,7 +206,7 @@ smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
                     [--embedding-dialect DIALECT]
                     [--chunk-target-tokens N] [--chunk-max-tokens N] [--chunk-min-tokens N]
 smartrag run kb new --kb ID [--title TEXT] [--description TEXT]
-                    --remote URL --token-env VAR [--remote-kb REMOTE_ID]
+                    --remote URL [--token-env VAR] [--remote-kb REMOTE_ID]
 ```
 
 Creates `<home>/<project>/ID/` with `config.yaml` and, for a local kb, `cache/` and `runs/`.
@@ -226,18 +227,19 @@ The first form makes a **local** kb: the index is built and kept on this machine
 | `--chunk-target-tokens N` | 500 | Local kb: the chunk size aimed at, in tokens (50–8000) |
 | `--chunk-max-tokens N` | 768 | Local kb: the largest chunk (50–8000), not less than the target. With its heading path (up to half as much again) it must fit the model's input limit, so at most 5461 for an 8k model |
 | `--chunk-min-tokens N` | 80 | Local kb: the smallest chunk (50–8000), not greater than the target |
-| `--remote URL` | – | Makes a **remote** kb instead: the `https://` URL of the Smart RAG server that holds it |
-| `--token-env VAR` | – | Remote kb, required: the name of the environment variable that holds your token for that server (the name, not the token) |
+| `--remote URL` | – | Makes a **remote** kb instead: the full `https://` address of its project on the server that holds it, ending in `/v1/projects/<N>/mcp` |
+| `--token-env VAR` | – | Remote kb, when its server needs a token: the name of the environment variable that holds your token for that server (the name, not the token) |
 | `--remote-kb REMOTE_ID` | the `--kb` id | Remote kb: the kb's id on that server |
 
-A remote kb can be created, but not searched or read yet.
+See [Remote kbs](#remote-kbs).
 
 ```sh
 smartrag run kb new --kb legal --title 法務ナレッジベース --description "契約書と社内規程"
 smartrag run kb new --kb edinet --provider gotoai --model harrier-oss-v1-0.6b@32k
 smartrag run kb new --kb own --provider custom --model bge-m3 --base-url http://127.0.0.1:9000/v1 \
                     --api-key-env MY_EMBED_KEY --dimensions 1024 --max-input-tokens 8192
-smartrag run kb new --kb hq-legal --remote https://rag.example.com --token-env HQ_RAG_TOKEN --remote-kb legal
+smartrag run kb new --kb hq-legal --remote https://rag.example.com/v1/projects/0/mcp \
+                    --token-env HQ_RAG_TOKEN --remote-kb legal
 ```
 
 #### `kb set`
@@ -279,7 +281,8 @@ smartrag run kb verify --kb ID
 
 Sends one short test text to the kb's embedding provider and checks the URL, the API key,
 the model and the vector size. It sends a few tokens, so a cloud provider bills a negligible
-amount. Exit 1 says what failed.
+amount. For a [remote kb](#remote-kbs) it calls the kb's server instead and checks the address,
+the token and that the server offers the kb. Exit 1 says what failed.
 
 ```sh
 smartrag run kb verify --kb edinet
@@ -978,33 +981,10 @@ embedding:
     max_input_tokens: 8192
   ```
 
-## Web API (query plane)
-
-**Not served yet.** These routes are the contract as tested on an in-memory engine. The served
-API will name the kb in each request, so the paths will change.
-
-| Method & path | Purpose |
-|---|---|
-| `GET /v1/sources` | What is indexed, filterable fields, freshness (no URIs, no credentials) |
-| `POST /v1/search` | Natural-language search: snippets, ids, citations; filters, cursors, facets |
-| `GET /v1/search?q=` | The same for the search box: one result per document, bookmarkable |
-| `GET /v1/chunks/{chunk_id}` | Read with `scope=chunk\|neighbors\|section\|document`, paged by `max_chars` |
-| `GET /v1/documents/{doc_id}` | Metadata and outline; text in pages with `include=text` |
-| `POST /v1/feedback` | `click` / `relevant` / `irrelevant` for a `query_id` |
-| `GET /healthz`, `/readyz`, `/version` | Ops |
-
-- Errors always look like `{"error": {"code", "message", "details"}}`.
-- A chunk from an older document version returns `410 chunk_superseded`, with the current version.
-- `X-SmartRAG-On-Behalf-Of: <user>` names the end user a gateway or UI acts for; it is logged.
-
-Admin operations (sources, sync, jobs, index, query logs, eval) are **not** part of
-the Web API by design: they run through the `smartrag` CLI on the operator host, and the
-query server holds no source credentials.
-
 ## Web console
 
-`smartrag serve` starts a web console for kb owners on its own port, separate from the
-query plane's:
+`smartrag serve` starts a web console for kb owners on its own port, separate from
+[MCP over HTTP](#over-http):
 
 ```sh
 smartrag serve --home ~/.smartrag
@@ -1042,10 +1022,11 @@ are in Japanese. So far:
 
 | Option | Variable | Default | Meaning |
 |---|---|---|---|
-| `--project N` | – | every project | Limit the console to this project. Its pages then do not name the project, a new kb goes into it, and pages of other projects are not found |
+| `--project N` | – | every project | Serve this project only, in the console and over MCP. The console's pages then do not name the project, a new kb goes into it, and pages of other projects are not found |
 | `--host HOST` | `SMARTRAG_HOST` | `127.0.0.1` | The loopback address both servers bind |
-| `--port PORT` | `SMARTRAG_PORT` | `8710` | The query plane's port. Nothing listens on it yet |
-| `--console=true\|false` | `SMARTRAG_CONSOLE` | `true` | Start the console. `false` leaves nothing to serve until the query plane is served |
+| `--port PORT` | `SMARTRAG_PORT` | `8710` | The port of MCP over HTTP |
+| `--mcp=true\|false` | `SMARTRAG_MCP` | `false` | Serve the kbs to agents [over HTTP](#over-http) |
+| `--console=true\|false` | `SMARTRAG_CONSOLE` | `true` | Start the console. `false` needs `--mcp=true` |
 | `--console-port PORT` | `SMARTRAG_CONSOLE_PORT` | `8610` | The console's port; it must differ from `--port` |
 | `--kb-pages-only=true\|false` | – | `false` | `true`: serve only the pages of single kbs, `/projects/N/kbs/ID`. The list, the new-kb form, the settings page and ログアウト are gone. For an app that lists, creates and removes the kbs itself and opens a kb's page |
 | `--log-level LEVEL` | – | `info` | How much `serve` logs, on stderr |
@@ -1076,12 +1057,13 @@ smartrag mcp [--env FILE] [--home DIR] [--project N]     # MCP over stdio; spawn
 | `read(kb_id, chunk_id, scope, cursor)` | A passage widened to `neighbors`, its `section` or the `document`, in pages |
 
 - **Read-only.** Agents never sync or change a kb.
-- **Agents see only usable kbs:** local, with a description and at least one indexed
+- **Agents see only usable kbs:** with a description and at least one indexed
   document, in the configured model's vector space, and built by a compatible
   [version](#versions). They are looked up at every call: a kb created or first indexed
   while the server runs is offered without a restart, and any other kb id is refused as
   `not_found`. The server instructions name the kbs of the start and point to `list_kbs`.
   Limiting an agent to some of them is left to the app that runs the server.
+- **A [remote kb](#remote-kbs)** needs only a description.
 - **One process can serve many chats.** Calls run side by side, on the same kb too, and
   during a sync, which they see as far as it has committed. Each call sees one state of the
   index throughout. A passage that a sync replaced is refused as `chunk_superseded`, and a
@@ -1106,6 +1088,70 @@ smartrag mcp [--env FILE] [--home DIR] [--project N]     # MCP over stdio; spawn
 - Always starts, even with no home or no usable kb. stdout carries only the protocol; logs
   go to stderr at warning level, without query text.
 
+### Over HTTP
+
+`smartrag serve --mcp=true` offers the same tools to agents on other machines, read-only, at
+one address per project:
+
+```sh
+smartrag serve --mcp=true --console=false --project 3
+# MCP: http://127.0.0.1:8710/v1/projects/3/mcp (read-only, no authentication)
+```
+
+- **Smart RAG does not authenticate callers.** The endpoint is off unless asked for, and bound
+  to a loopback address. Any program on that machine can read the kbs it serves. A proxy or
+  gateway in front handles TLS and decides who else may: for a private kb it checks a key or
+  token, and the path tells it which project is asked for.
+- **`--project N` serves that project only.** Without it, every project of the home has its
+  address.
+- **Every usable kb of the project is offered**, except remote ones.
+- **What callers see** is what local agents see, the full path of a file included, unless the
+  kb [hides it](#hidden-attributes).
+- **The server embeds each query** with its own provider and key.
+- **`v1` is the version of the tools' contract**, not of the package. Within it, only optional
+  arguments and result fields are added. An argument that a tool does not have is refused.
+
+A kb for the public needs only a web proxy, here nginx:
+
+```nginx
+# http block
+limit_req_zone $binary_remote_addr zone=kb:10m rate=2r/s;
+
+# server block with the certificate
+location = /v1/projects/3/mcp {
+    limit_req zone=kb burst=20 nodelay;
+    limit_req_status 429;
+    proxy_pass http://127.0.0.1:8710;
+    proxy_set_header Host 127.0.0.1:8710;
+    proxy_set_header Origin "";
+}
+```
+
+The endpoint accepts only loopback names in `Host` and `Origin`, which keeps web pages from
+reaching it through a browser on its machine, so the proxy replaces both. The rate limit
+matters: a search with unquoted text costs the server one embedding request. Each call through
+a remote kb makes two HTTP requests.
+
+### Remote kbs
+
+A kb made with [`kb new --remote`](#kb-new) is searched by another Smart RAG server. To an
+agent of the local `smartrag mcp` it is one more kb with the same tools.
+
+```sh
+smartrag run kb new --kb edinet --description "Annual reports of listed companies" \
+                    --remote https://kb.example.com/v1/projects/3/mcp
+smartrag run kb verify --kb edinet      # the address, the token, and that the kb is there
+```
+
+- `list_kbs` shows the description given here and does not call the server.
+- **When the server cannot be used, the agent is told so**, never that nothing was found:
+  `remote_unreachable`, `remote_auth_required`, `remote_rate_limited` or
+  `remote_incompatible` (not a Smart RAG, or one whose results cannot be read).
+- A kb that names a token is never called without it.
+- A call takes at most 60 s, 5 s of them to connect.
+- The text of each query goes to that server and to its embedding provider.
+- `kb search` and `kb read` work on local kbs only.
+
 ## Layout
 
 ```
@@ -1114,8 +1160,9 @@ src/smartrag/
     cli/             `smartrag run` (kb, source, provider), `smartrag serve`, `smartrag mcp`;
                      --env files, the settings of `serve`
     console/         the web console: pages over the core, sign-in and its guard
-    mcp/             MCP server over agent/ (`smartrag mcp`)
-    agent/           the agent's view: usable kbs, safe errors, fast-failing embedders
+    mcp/             MCP server over agent/: stdio (`smartrag mcp`) and HTTP (`serve`)
+    agent/           the agent's view: usable kbs, forwarding for remote ones, safe errors,
+                     fast-failing embedders
   core/              all functions; imports nothing from interfaces/
     operations.py    what the interfaces and other packages call: kbs, sources, sync,
                      reindex, search, read, describe; and the types they return
@@ -1133,8 +1180,6 @@ src/smartrag/
       tokens.py      token estimate; refs.py: `${VAR}` references
       embedding/     provider catalog, resolve, dialects (marking, wire), the HTTP embedder,
                      parallel requests
+      remote.py      calls to another Smart RAG server
       indexdb/       the SQLite index, its keyword text and the chunk vector cache
-  api/               the Web API, not served yet: routes, error shape
-  engine/            what api/ needs: the engine interface with its schemas and cursors, and
-                     an in-memory engine for tests
 ```

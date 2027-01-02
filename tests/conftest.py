@@ -1,10 +1,6 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
-
-from smartrag.api import create_app
-from smartrag.engine import demo_engine
 
 
 @pytest.fixture(autouse=True)
@@ -18,21 +14,10 @@ def no_network(monkeypatch):
 
 
 @pytest.fixture
-def engine():
-    return demo_engine()
-
-
-@pytest.fixture
-def client(engine):
-    with TestClient(create_app(engine)) as c:
-        yield c
-
-
-@pytest.fixture
 def agent_home(tmp_path):
-    """A home as an agent would find it: one usable kb (`legal`) and four it must not see
-    (`nodesc` has no description, `empty` no index, `factory` is remote, `later` is
-    described but not synced yet). One title is a Windows path, as Office files often
+    """A home as an agent would find it: one usable kb (`legal`), one of another server
+    (`factory`) and three it must not see (`nodesc` has no description, `empty` no index,
+    `later` is described but not synced yet). One title is a Windows path, as Office files often
     carry, to check that no path reaches an agent."""
     import sqlite3
     from contextlib import closing
@@ -59,7 +44,7 @@ def agent_home(tmp_path):
     home.new("nodesc", **own)
     home.new("empty", description="Nothing synced yet.", **own)
     home.new("later", description="Synced only after the server starts.", **own)
-    home.new("factory", description="A remote kb.", remote="https://rag.example.jp",
+    home.new("factory", description="A remote kb.", remote="https://rag.example.jp/v1/projects/3/mcp",
              token_env="FACTORY_TOKEN")
     for kb in ("legal", "nodesc", "later"):
         add_source(home, kb, "docs", str(root))

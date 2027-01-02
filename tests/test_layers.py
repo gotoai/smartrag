@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 SRC = Path(__file__).parent.parent / "src"
-OLD_WEB_API = {"api", "engine"}
 ALLOWED = {
     # part of the package: what it may import besides itself, `core.errors` and the version
     "core.util.refs": set(),
@@ -19,6 +18,7 @@ ALLOWED = {
     "core.util.indexdb": set(),
     "core.util.chunking": {"core.util.extract", "core.util.tokens"},
     "core.util.embedding": {"core.util.refs", "core.util.tokens"},
+    "core.util.remote": {"core.util.refs"},
     "core.errors": set(),
     "core.kb": {"core.util"},
     "core.indexing": {"core.kb", "core.util"},
@@ -41,7 +41,7 @@ def _modules() -> dict[str, Path]:
     for path in (SRC / "smartrag").rglob("*.py"):
         parts = path.relative_to(SRC / "smartrag").with_suffix("").parts
         name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
-        if name and parts[0] not in OLD_WEB_API and name != "__main__":
+        if name and name != "__main__":
             found[name] = path
     return found
 

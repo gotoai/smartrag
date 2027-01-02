@@ -8,7 +8,7 @@ rather than leaving them to whoever edits the file:
   they hold anything else, so a key pasted into the file fails loudly instead of sitting
   in plain text in the user's home.
 * **A remote kb is one hop and nothing more.** `kind: remote` carries an endpoint, the
-  kb's id on that server and a token reference; it has no sources, no store and
+  kb's id on that server and, if the server needs one, a token reference; it has no sources, no store and
   no field through which a further hop could be expressed. Unknown keys are refused, so
   such a field cannot be added by hand either.
 * **Remote kbs use TLS**, except on a loopback address, where plain HTTP is allowed for
@@ -39,6 +39,7 @@ from smartrag.core.util.chunking import ChunkConfig
 from smartrag.core.util.embedding.resolve import resolve
 from smartrag.core.util.embedding.settings import EmbeddingConfig
 from smartrag.core.util.refs import referenced, secret_ref
+from smartrag.core.util.remote import API_VERSION, ENDPOINT_PATH
 from smartrag.core.util.storage import Dialect, check_patterns, get_dialect
 
 CONFIG_FILE = "config.yaml"
@@ -148,11 +149,12 @@ class SourceConfig(_Strict):
 
 class RemoteConfig(_Strict):
     """The single hop to a Smart RAG server. The server embeds queries with its own
-    credentials; only the user's token for that server is held here."""
+    credentials; only the user's token for that server, if it needs one, is held here."""
 
-    endpoint: str
+    endpoint: str = Field(description="The MCP address of a project on the server, such as "
+                                      "https://rag.example.com/v1/projects/3/mcp.")
     kb: str = Field(description="The kb's id on the remote server.")
-    token: str
+    token: str | None = None
 
     @field_validator("kb")
     @classmethod
@@ -161,20 +163,25 @@ class RemoteConfig(_Strict):
 
     @field_validator("token")
     @classmethod
-    def _token_is_ref(cls, value: str) -> str:
-        secret_ref(value)
-        return value
+    def _token_is_ref(cls, value: str | None) -> str | None:
+        return secret_ref(value)
 
     @field_validator("endpoint")
     @classmethod
-    def _tls(cls, value: str) -> str:
+    def _address(cls, value: str) -> str:
         parsed = urlparse(value)
-        if parsed.scheme == "https" and parsed.hostname:
-            return value
-        if parsed.scheme == "http" and _is_loopback_host(parsed.hostname):
-            return value
-        raise ValueError("remote.endpoint must be an https:// URL "
-                         "(plain http:// is allowed only on a loopback address)")
+        if not (parsed.scheme == "https" and parsed.hostname
+                or parsed.scheme == "http" and _is_loopback_host(parsed.hostname)):
+            raise ValueError("remote.endpoint must be an https:// URL "
+                             "(plain http:// is allowed only on a loopback address)")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("remote.endpoint must not hold a user name or password; the "
+                             "server's token goes in an environment variable")
+        if re.search(ENDPOINT_PATH.pattern + "$", parsed.path) is None:
+            raise ValueError("remote.endpoint must be the full address of a project, ending in "
+                             f"/{API_VERSION}/projects/<number>/mcp, the version this smartrag "
+                             "works with")
+        return value
 
 
 class AgentConfig(_Strict):
@@ -398,7 +405,7 @@ class ConfigDocument:
                                   "a kb by this text.")
         if model.kind == "remote":
             assert model.remote is not None
-            data["remote"] = CommentedMap(model.remote.model_dump(mode="json"))
+            data["remote"] = CommentedMap(model.remote.model_dump(mode="json", exclude_none=True))
             data.yaml_set_comment_before_after_key(
                 "remote", before="The one hop to a Smart RAG server, which embeds and searches. "
                                  "Only the name of your token's variable is stored.")

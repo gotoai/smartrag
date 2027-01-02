@@ -1,4 +1,4 @@
-"""The web console: `serve`'s admin plane, on its own port, independent of the query plane.
+"""The web console: `serve`'s admin plane, on its own port, independent of MCP over HTTP.
 
 Server-rendered pages over the core library, the same functions `smartrag run` calls.
 The pages have no stable contract and no outside callers.

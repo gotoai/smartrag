@@ -44,7 +44,8 @@ async def test_instructions_list_only_usable_kbs(agent_home):
     async with Client(_server(agent_home)) as client:
         text = client.instructions or ""
     assert "- legal: 税務と人事の資料: 相続税、電子申告、休暇と賃金の規程。" in text
-    for hidden in ("nodesc", "empty", "later", "factory"):
+    assert "- factory: A remote kb." in text
+    for hidden in ("nodesc", "empty", "later"):
         assert f"- {hidden}:" not in text
     assert "exact term" in text and "AND, OR and parentheses" in text and "never writes the answer" in text
 
@@ -67,6 +68,7 @@ async def test_search_then_read(agent_home):
 
         kbs = await client.call_tool("list_kbs", {})
         assert kbs.structured_content == {"kbs": [
+            {"kb_id": "factory", "description": "A remote kb."},
             {"kb_id": "legal", "description": "税務と人事の資料: 相続税、電子申告、休暇と賃金の規程。"}]}
         described = await client.call_tool("describe_sources", {"kb_id": "legal"})
         assert described.structured_content["documents"] == 3
@@ -100,7 +102,8 @@ async def test_a_kb_indexed_while_the_server_runs_is_offered(agent_home):
         sync_kb(agent_home, "later", embedder=CharEmbedder())
         listed = await client.call_tool("list_kbs", {})
         found = await client.call_tool("search", {"kb_id": "later", "query": "相続税"})
-    assert [kb["kb_id"] for kb in listed.structured_content["kbs"]] == ["later", "legal"]
+    assert [kb["kb_id"] for kb in listed.structured_content["kbs"]] == [
+        "factory", "later", "legal"]
     assert not found.is_error and found.structured_content["results"]
 
 

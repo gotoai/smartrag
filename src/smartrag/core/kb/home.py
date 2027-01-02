@@ -10,7 +10,7 @@
       history.db         one row per run, for listing and paging (`smartrag.core.kb.runs`)
       smartrag.lock      held by a sync or a config change
     factory/
-      config.yaml        kind: remote — endpoint and token reference only
+      config.yaml        kind: remote — the server's address and a token reference only
   7/                     another project
     legal/               a kb id is unique within its project only
 ```
@@ -75,6 +75,7 @@ from smartrag.core.kb.models import (
     ProjectList,
     ProjectSummary,
     RemoteInfo,
+    RemoteVerified,
 )
 from smartrag.core.util.chunking import ChunkConfig
 from smartrag.core.util.embedding.catalog import CUSTOM, catalog
@@ -245,15 +246,10 @@ class Home:
                 if chunk is not None and chunk.model_dump(exclude_none=True):
                     raise InvalidRequest("chunk sizes apply to a local kb; a remote kb's "
                                          "server chunks its documents")
-                if not token_env:
-                    raise InvalidRequest(
-                        "a remote kb needs --token-env: the environment variable that holds "
-                        "your token for that server (a remote kb without credentials is a "
-                        "configuration error)")
                 return KbConfig(
                     id=kb_id, title=title or kb_id, description=description, kind="remote",
                     remote=RemoteConfig(endpoint=remote, kb=remote_kb or kb_id,
-                                        token=f"${{{token_env}}}"))
+                                        token=f"${{{token_env}}}" if token_env else None))
             if remote_kb is not None or token_env is not None:
                 raise InvalidRequest("--remote-kb and --token-env apply only with --remote")
             return KbConfig(id=kb_id, title=title or kb_id, description=description,
@@ -266,14 +262,16 @@ class Home:
 
     # --- kb verify -----------------------------------------------------------------
 
-    def verify(self, kb_id: str) -> KbVerified:
-        """One short test embedding through the kb's provider and model: checks the URL,
-        the key, the model and the vector size."""
+    def verify(self, kb_id: str) -> KbVerified | RemoteVerified:
+        """A local kb: one short test embedding through its provider and model, which checks
+        the URL, the key, the model and the vector size. A remote kb: one call to its server,
+        which checks the address, the token, the version and that the kb is there."""
         from smartrag.core.util.embedding.api import open_embedder
 
         config = self.load(kb_id)
-        if config.kind == "remote" or config.embedding is None:
-            raise InvalidRequest(f"kb {kb_id!r} is remote: its server embeds", {"kb": kb_id})
+        if config.remote is not None:
+            return _verify_remote(kb_id, config.remote)
+        assert config.embedding is not None
         embedder = open_embedder(config.embedding, timeout=30.0, attempts=1)
         started = time.monotonic()
         embedder.verify()
@@ -560,6 +558,21 @@ def _checked_description(text: str) -> str:
         raise InvalidRequest(str(exc), {"limit": MAX_DESCRIPTION}) from exc
 
 
+def _verify_remote(kb_id: str, remote: RemoteConfig) -> RemoteVerified:
+    from smartrag.core.util.remote import call_tool
+
+    started = time.monotonic()
+    answer = call_tool(remote.endpoint, remote.token, "list_kbs", {})
+    offered = {kb["kb_id"]: str(kb.get("description", "")) for kb in answer.data.get("kbs", [])}
+    if remote.kb not in offered:
+        raise NotFound(f"the server at {remote.endpoint} offers no kb {remote.kb!r}; it has: "
+                       f"{', '.join(sorted(offered)) or 'none'}",
+                       {"kb": kb_id, "remote_kb": remote.kb, "offered": sorted(offered)})
+    return RemoteVerified(kb=kb_id, endpoint=remote.endpoint, remote_kb=remote.kb,
+                          server_version=answer.server_version, description=offered[remote.kb],
+                          took_ms=int((time.monotonic() - started) * 1000))
+
+
 def _next_steps(config: KbConfig) -> list[str]:
     missing = config.missing_env()
     steps: list[str] = []
@@ -571,7 +584,8 @@ def _next_steps(config: KbConfig) -> list[str]:
     if not config.description.strip():
         steps.append(f"Describe it: smartrag run kb set --kb {config.id} --description "
                      "\"...\" (agents choose a kb by it, and do not see one without it)")
-    steps.append(f"Check it: smartrag run kb status --kb {config.id}")
+    check = "verify" if config.kind == "remote" else "status"
+    steps.append(f"Check it: smartrag run kb {check} --kb {config.id}")
     return steps
 
 

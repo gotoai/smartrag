@@ -1,9 +1,10 @@
 """Which kbs an agent sees, and what `describe_sources` tells it.
 
-An agent sees only usable kbs: local, indexed with at least one document, in the
+An agent sees only usable kbs: indexed with at least one document, in the
 vector space its config's model gives, and described. Managing kbs is not the agent's
 job, so an unfinished or broken kb is simply absent. A kb being synced is still usable;
-so is one whose embedding endpoint is down (quoted terms can still be searched).
+so is one whose embedding endpoint is down (quoted terms can still be searched). A remote kb needs only a description: whether its
+server answers is known when it is called.
 
 They are looked up in the home at every call, never remembered: a kb created, described or
 first indexed while the server runs is there from then on, and one that stops qualifying is
@@ -39,8 +40,10 @@ def agent_description(text: str) -> str:
 
 
 class AgentCatalog:
-    def __init__(self, home: Home) -> None:
+    def __init__(self, home: Home, *, remote: bool = True) -> None:
+        """`remote=False` leaves out the kbs of other servers."""
         self.home = home
+        self._remote = remote
 
     def kbs(self) -> list[AgentKb]:
         """The kbs usable now, in id order."""
@@ -108,9 +111,10 @@ class AgentCatalog:
     def _usable(self, kb_id: str) -> AgentKb | None:
         try:
             config = self.home.load(kb_id)
-            if config.kind != "local" or config.embedding is None:
-                return None  # a remote kb: not until forwarding to remote nodes is built
             description = agent_description(config.description)
+            if config.embedding is None:
+                return (AgentKb(kb_id=kb_id, description=description)
+                        if self._remote and description else None)
             path = self.home.kb_dir(kb_id) / INDEX_FILE
             if not description or not path.is_file():
                 return None

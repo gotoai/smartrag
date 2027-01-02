@@ -192,7 +192,7 @@ def test_add_refuses_a_pattern_that_cannot_be_used(home, docs, option, pattern):
 
 
 def test_remote_kbs_have_no_sources(home, docs):
-    home.new("factory", remote="https://rag.example.jp", token_env="T")
+    home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="T")
     with pytest.raises(InvalidRequest, match="managed by its server"):
         add_source(home, "factory", "x", str(docs))
     with pytest.raises(InvalidRequest, match="managed by its server"):

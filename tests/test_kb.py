@@ -111,13 +111,11 @@ def test_new_rejects_duplicates_and_bad_ids(home):
             home.new(bad)
 
 
-def test_new_remote_kb_needs_a_token_reference_and_tls(home):
-    with pytest.raises(InvalidRequest, match="--token-env"):
-        home.new("factory", remote="https://rag.example.jp")
+def test_new_remote_kb_needs_tls_and_takes_a_token_reference(home):
     with pytest.raises(InvalidRequest, match="https"):
-        home.new("factory", remote="http://rag.example.jp", token_env="TOKEN")
-    home.new("local-dev", remote="http://127.0.0.1:8710", token_env="TOKEN")
-    created = home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
+        home.new("factory", remote="http://rag.example.jp/v1/projects/3/mcp", token_env="TOKEN")
+    home.new("local-dev", remote="http://127.0.0.1:8710/v1/projects/3/mcp", token_env="TOKEN")
+    created = home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="FACTORY_TOKEN")
     assert created.kind == "remote"
     assert [p.name for p in (home.project_dir / "factory").iterdir()] == [CONFIG_FILE]
     text = (home.project_dir / "factory" / CONFIG_FILE).read_text(encoding="utf-8")
@@ -148,11 +146,11 @@ def test_literal_secrets_are_rejected():
                                                  "model_profile_id": "text-embedding-3-small"}))
     with pytest.raises(ValueError, match="environment variable reference"):
         KbConfig.model_validate({"id": "f", "title": "f", "kind": "remote", "remote": {
-            "endpoint": "https://x.example", "kb": "f", "token": "abc"}})
+            "endpoint": "https://x.example/v1/projects/3/mcp", "kb": "f", "token": "abc"}})
 
 
 def test_remote_kb_cannot_carry_sources_or_a_further_hop():
-    remote = {"endpoint": "https://x.example", "kb": "f", "token": "${T}"}
+    remote = {"endpoint": "https://x.example/v1/projects/3/mcp", "kb": "f", "token": "${T}"}
     with pytest.raises(ValueError, match="managed by its server"):
         KbConfig.model_validate({"id": "f", "title": "f", "kind": "remote", "remote": remote,
                                  "sources": [{"id": "a", "dialect": "local_folder",
@@ -327,7 +325,7 @@ def test_set_needs_a_value_a_kb_and_the_lock(home):
     home.new("legal")
     with kb_lock(home.kb_dir("legal"), "kb sync"), pytest.raises(KbLocked):
         home.set("legal", description="x")
-    home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
+    home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="FACTORY_TOKEN")
     assert home.set("factory", description="工場の資料").changed == ["description"]
 
 
@@ -571,7 +569,7 @@ def test_set_embedding_until_the_first_sync(home, monkeypatch):
 
 
 def test_set_embedding_is_refused_for_a_remote_or_locked_kb(home):
-    home.new("factory", remote="https://rag.example.jp", token_env="FACTORY_TOKEN")
+    home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="FACTORY_TOKEN")
     with pytest.raises(InvalidRequest, match="remote"):
         home.set_embedding("factory", provider_id="openai")
     home.new("legal")
@@ -618,5 +616,5 @@ def test_chunk_sizes_at_creation_and_until_the_first_sync(home):
     with pytest.raises(InvalidRequest, match="has an index"):
         home.set_embedding("legal", chunk=ChunkSettings(target_tokens=6000))
     with pytest.raises(InvalidRequest, match="local kb"):
-        home.new("factory", remote="https://rag.example.jp", token_env="T",
+        home.new("factory", remote="https://rag.example.jp/v1/projects/3/mcp", token_env="T",
                  chunk=ChunkSettings(max_tokens=600))

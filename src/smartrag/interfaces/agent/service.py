@@ -9,6 +9,9 @@
 Read-only. Results are the library's `kb search` and `kb read`, projected to what an
 agent needs, without the attributes the kb hides (`smartrag.interfaces.agent.models`). Errors are the
 library's `SmartRAGError`s; `smartrag.interfaces.agent.errors` turns them into what an agent sees.
+
+Calls about a remote kb are forwarded to its server, which searches and projects: its results
+are given as they are, under the kb's id here.
 """
 
 from __future__ import annotations
@@ -18,10 +21,10 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
-from smartrag.core.errors import InvalidRequest
-from smartrag.core.kb.config import AgentConfig
+from smartrag.core.errors import InvalidRequest, RemoteError, RemoteIncompatible
+from smartrag.core.kb.config import AgentConfig, RemoteConfig
 from smartrag.core.operations import (
     AttributeCondition,
     CompactHit,
@@ -32,6 +35,7 @@ from smartrag.core.operations import (
     read_chunk,
     search_kb,
 )
+from smartrag.core.util.remote import call_tool
 from smartrag.interfaces.agent.catalog import AgentCatalog
 from smartrag.interfaces.agent.embedders import QueryEmbedders
 from smartrag.interfaces.agent.models import (
@@ -48,11 +52,12 @@ from smartrag.interfaces.agent.models import (
 )
 
 T = TypeVar("T")
+M = TypeVar("M", AgentSearchResponse, AgentReadResponse, KbDescription)
 
 READ_WINDOW = 1
 """Chunks on each side for `scope=neighbors`: the library's default."""
 READ_MAX_CHARS = 8000
-"""Characters per page of a read: the Web API's default."""
+"""Characters per page of a read."""
 
 _ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/])")
 
@@ -102,16 +107,50 @@ MEANING_NOT_USED = ("The embedding service is unavailable, so the unquoted text 
                     "the results contain the quoted terms and are ranked by them alone.")
 
 
+def _plain(condition: Any) -> Any:
+    """An attribute condition as JSON takes it."""
+    return (condition.model_dump(mode="json", by_alias=True, exclude_none=True)
+            if isinstance(condition, BaseModel) else condition)
+
+
+def _forward(kb_id: str, remote: RemoteConfig, tool: str, arguments: Mapping[str, Any],
+             model: type[M]) -> M:
+    """The answer of the kb's server to one tool call. Arguments that are not given stay out,
+    so their defaults are the server's."""
+    given = {name: value for name, value in arguments.items() if value not in (None, [], {})}
+    try:
+        answer = call_tool(remote.endpoint, remote.token, tool, {"kb_id": remote.kb, **given})
+    except RemoteError as exc:
+        if exc.code == "not_found" and repr(remote.kb) in exc.message:
+            raise RemoteError(exc.code, f"The server of knowledge base {kb_id!r} does not offer "
+                                        "it now, so nothing was searched.",
+                              "Tell the user that it is not available now. Do not say that "
+                              "nothing was found.") from exc
+        raise
+    try:
+        return model.model_validate({**answer.data, "kb_id": kb_id})
+    except ValidationError as exc:
+        raise RemoteIncompatible(
+            f"the server at {remote.endpoint} gave a result this smartrag cannot read",
+            {"server_version": answer.server_version}) from exc
+
+
 class AgentService:
-    def __init__(self, home: Home, embedders: QueryEmbedders | None = None) -> None:
+    def __init__(self, home: Home, embedders: QueryEmbedders | None = None, *,
+                 forward: bool = True) -> None:
+        """`forward=False` offers the home's own kbs only, none of another server."""
         self.home = home
-        self.catalog = AgentCatalog(home)
+        self.catalog = AgentCatalog(home, remote=forward)
         self.embedders = embedders or QueryEmbedders()
 
     def list_kbs(self) -> AgentKbList:
         return AgentKbList(kbs=self.catalog.kbs())
 
     def describe_sources(self, kb_id: str) -> KbDescription:
+        self.catalog.require(kb_id)
+        remote = self.home.load(kb_id).remote
+        if remote is not None:
+            return _forward(kb_id, remote, "describe_sources", {}, KbDescription)
         return self.catalog.describe(kb_id)
 
     def search(self, kb_id: str, query: str, *, k: int = 10, cursor: str | None = None,
@@ -124,7 +163,15 @@ class AgentService:
                compact: bool | None = None) -> AgentSearchResponse:
         self.catalog.require(kb_id)
         config = self.home.load(kb_id)
-        assert config.embedding is not None  # a usable kb is local
+        if config.remote is not None:
+            return _forward(kb_id, config.remote, "search", {
+                "query": query, "k": k, "cursor": cursor, "document": document,
+                "source": list(source), "file_type": list(file_type),
+                "modified_after": modified_after, "modified_before": modified_before,
+                "attributes": {key: _plain(value) for key, value in (attributes or {}).items()},
+                "partition_by": partition_by, "top": top, "compact": compact,
+            }, AgentSearchResponse)
+        assert config.embedding is not None
         agent = config.agent
         if file_type and "file_type" in agent.hidden_attributes:
             raise InvalidRequest("file_type is not a filter of this knowledge base; "
@@ -172,7 +219,11 @@ class AgentService:
     def read(self, kb_id: str, chunk_id: str, *, scope: ReadScope = "chunk",
              cursor: str | None = None) -> AgentReadResponse:
         self.catalog.require(kb_id)
-        agent = self.home.load(kb_id).agent
+        config = self.home.load(kb_id)
+        if config.remote is not None:
+            return _forward(kb_id, config.remote, "read", {
+                "chunk_id": chunk_id, "scope": scope, "cursor": cursor}, AgentReadResponse)
+        agent = config.agent
         r = read_chunk(self.home, kb_id, chunk_id, scope=scope, window=READ_WINDOW,
                        max_chars=READ_MAX_CHARS, cursor=cursor)
         return AgentReadResponse(
